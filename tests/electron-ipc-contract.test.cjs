@@ -100,3 +100,35 @@ test('D3.1 preserves metadata boundaries and rejects unexpected fields',()=>{
   assert.throws(()=>validateExportRequest(request,trustedFormats),/Unexpected/);
  }
 });
+
+test('D7-A-R4 old harness releases handlers synchronously and cannot remove replacement handlers',async()=>{
+ const {EventEmitter}=require('node:events');
+ const {createIsolatedElectronExportHarness}=require('../desktop/isolated-electron-export-harness.cjs');
+ const ipcMain=new EventEmitter(),handlers=new Map();
+ ipcMain.handle=(name,fn)=>{assert.ok(!handlers.has(name),'duplicate handler');handlers.set(name,fn)};
+ ipcMain.removeHandler=name=>handlers.delete(name);
+ const pageURL='file:///trusted/index.html';
+ const makeWindow=()=>({webContents:{send(){},mainFrame:{url:pageURL}}});
+ const old=makeWindow(),next=makeWindow();
+ const create=window=>createIsolatedElectronExportHarness({ipcMain,window,pageURL,windowIsUsable:w=>!!w.webContents,registry:{resolveProject:async()=>null},resourcesPath:'/tmp',enabled:true});
+ const first=create(old);
+ assert.equal(handlers.size,3);
+ old.webContents=null;
+ const cleanup=first.dispose();
+ assert.equal(handlers.size,0);
+ assert.equal(ipcMain.listenerCount('isolated-export:browser-reply'),0);
+ const second=create(next);
+ const replacement=handlers.get('isolated-export:start');
+ await cleanup;
+ await first.dispose();
+ assert.equal(handlers.get('isolated-export:start'),replacement);
+ assert.equal(ipcMain.listenerCount('isolated-export:browser-reply'),1);
+ await second.dispose();
+ assert.equal(handlers.size,0);
+ assert.equal(ipcMain.listenerCount('isolated-export:browser-reply'),0);
+});
+test('D7-A-R4 trusted renderer readiness republishes capabilities',()=>{
+ const source=desktop('main.cjs');
+ assert.match(source,/ipcMain\.on\('app:renderer-ready', \(event\) => \{ trusted\(event\); publishExportCapabilities\(\)/);
+ assert.match(source,/did-finish-load', publishExportCapabilities/);
+});
