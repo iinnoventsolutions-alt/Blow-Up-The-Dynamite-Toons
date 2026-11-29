@@ -549,3 +549,34 @@ test('D6-E2 single active export rejects overlap and recovers after cancellation
  assert.equal(sessions.activeCount(),0);
  assert.equal(await sessions.start(owner,request).done,'done');
 });
+
+test('D7-A-R2 extended frame progress renews watchdog beyond original deadline',async t=>{
+ const {root}=fixture(t),calls=[];
+ const sink=await createIsolatedFfmpegSink({resourcesPath:root,width:2,height:2,fps:8,format:'mp4',encoderOptions:{...options,run:runner({})},spawnProcess:streamingFake(calls),encodeTimeoutMs:500,maxEncodeElapsedMs:5000});
+ try{
+  for(let index=0;index<4;index++){
+   await sink.writeFrame({index,pixels:new Uint8Array(16)});
+   if(index<3)await new Promise(resolve=>setTimeout(resolve,200));
+  }
+  assert.deepEqual([...await sink.finish()],[1,2,3]);
+ }finally{await sink.dispose()}
+ assert.equal(fs.existsSync(path.dirname(calls[0].output)),false);
+});
+test('D7-A-R2 stalled finalization and overall deadline remain bounded',async t=>{
+ const {root}=fixture(t);
+ for(const overall of [false,true]){
+  const calls=[];
+  const sink=await createIsolatedFfmpegSink({resourcesPath:root,width:2,height:2,fps:8,format:'mov',encoderOptions:{...options,run:runner({})},encodeTimeoutMs:overall?500:50,maxEncodeElapsedMs:overall?600:5000,spawnProcess:(...args)=>{
+   const child=streamingFake(calls)(...args);child.stdin.end=()=>{};return child;
+  }});
+  try{
+   await sink.writeFrame({index:0,pixels:new Uint8Array(16)});
+   if(overall){
+    await new Promise(resolve=>setTimeout(resolve,300));
+    await sink.writeFrame({index:1,pixels:new Uint8Array(16)});
+   }
+   await assert.rejects(sink.finish(),/FFmpeg export timed out/);
+  }finally{await sink.dispose()}
+  assert.equal(fs.existsSync(path.dirname(calls[0].output)),false);
+ }
+});
