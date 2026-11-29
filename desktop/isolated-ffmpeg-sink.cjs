@@ -6,11 +6,12 @@ const {stageStereoAudio}=require('./isolated-stereo-audio-staging.cjs');
 const {spawn}=require('node:child_process');
 const {selectExportEncoder}=require('./isolated-export-encoder-router.cjs');
 const {buildEncodingArgs}=require('./isolated-export-encoding-profile.cjs');
-async function createIsolatedFfmpegSink({resourcesPath,width,height,fps,signal,format='webm',encoderOptions,spawnProcess=spawn,maxRawBytes=512*1024*1024,encodeTimeoutMs=120000}){
+async function createIsolatedFfmpegSink({resourcesPath,width,height,fps,signal,format='webm',encoderOptions,spawnProcess=spawn,maxRawBytes=512*1024*1024,encodeTimeoutMs=120000,maxEncodeElapsedMs=7200000}){
  if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<2||height<2||width*height*4>64*1024*1024)throw new RangeError('Invalid frame dimensions');
  if(!Number.isFinite(fps)||fps<=0||fps>240)throw new RangeError('Invalid fps');
  if(!Number.isSafeInteger(maxRawBytes)||maxRawBytes<1||maxRawBytes>2*1024*1024*1024)throw new RangeError('Invalid raw disk budget');
  if(!Number.isSafeInteger(encodeTimeoutMs)||encodeTimeoutMs<1||encodeTimeoutMs>600000)throw new RangeError('Invalid encode timeout');
+ if(!Number.isSafeInteger(maxEncodeElapsedMs)||maxEncodeElapsedMs<encodeTimeoutMs||maxEncodeElapsedMs>14400000)throw new RangeError('Invalid overall encode timeout');
  signal?.throwIfAborted();
  if(!['webm','mp4','mov'].includes(format))throw new TypeError('Invalid export format');
  if(format!=='webm'&&(width%2||height%2))throw new RangeError('MP4/MOV requires even dimensions');
@@ -20,7 +21,7 @@ async function createIsolatedFfmpegSink({resourcesPath,width,height,fps,signal,f
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'rfdr-n315-'));
  const audioFile=path.join(dir,'audio.f32'),output=path.join(dir,'export.'+format);
  let staged=null,audioChannels=1,audioBusy=false;
- let closed=false,count=0,hasAudio=false,child,completion,stopTimer,removeAbort=()=>{},failure=null;
+ let closed=false,count=0,hasAudio=false,child,completion,stopTimer,overallTimer,removeAbort=()=>{},failure=null;
  function ensure(s){if(closed)throw Error('Sink disposed');signal?.throwIfAborted();s?.throwIfAborted();if(failure)throw failure}
  function launch(s){
   const args=buildEncodingArgs({format,width,height,fps,hasAudio,audioFile:staged?.audioFile??audioFile,output,audioChannels});
@@ -32,11 +33,15 @@ async function createIsolatedFfmpegSink({resourcesPath,width,height,fps,signal,f
   child.stderr?.on('data',b=>{stderr=(stderr+b.toString()).slice(-4096)});
   completion=new Promise((resolve,reject)=>{
    let done=false;
-   const finish=(err)=>{if(done)return;done=true;clearTimeout(stopTimer);removeAbort();if(err){failure=err;reject(err)}else resolve()};
+   const finish=(err)=>{if(done)return;done=true;clearTimeout(stopTimer);clearTimeout(overallTimer);removeAbort();if(err){failure=err;reject(err)}else resolve()};
    const abort=()=>{child.kill('SIGKILL');finish(new Error('FFmpeg export aborted'))};
    signal?.addEventListener('abort',abort,{once:true});s?.addEventListener('abort',abort,{once:true});
    removeAbort=()=>{signal?.removeEventListener('abort',abort);s?.removeEventListener('abort',abort)};
-   stopTimer=setTimeout(()=>{child.kill('SIGKILL');finish(new Error('FFmpeg export timed out'))},encodeTimeoutMs);
+   const timeout=()=>{child.kill('SIGKILL');finish(new Error('FFmpeg export timed out'))};
+   // Extended exports renew the inactivity watchdog only after a successful frame write.
+   // A separate wall-clock ceiling bounds even continuously progressing jobs.
+   stopTimer=setTimeout(timeout,encodeTimeoutMs);
+   if(format!=='webm')overallTimer=setTimeout(timeout,maxEncodeElapsedMs);
    child.on('error',finish);
    child.on('close',code=>finish(code===0?null:new Error('FFmpeg export failed: '+stderr)));
    if(signal?.aborted||s?.aborted)abort();
@@ -74,6 +79,7 @@ async function createIsolatedFfmpegSink({resourcesPath,width,height,fps,signal,f
     child.stdin.write(bytes,e=>{child.stdin.removeListener('error',onError);e?reject(e):resolve()});
    });
    ensure(s);count++;
+   if(format!=='webm')stopTimer.refresh();
   },
   async finish(s){
    ensure(s);if(count<1)throw Error('No video frames');
@@ -85,7 +91,7 @@ async function createIsolatedFfmpegSink({resourcesPath,width,height,fps,signal,f
   async dispose(){
    if(closed)return;closed=true;
    if(child&&child.exitCode===null)child.kill('SIGKILL');
-   clearTimeout(stopTimer);removeAbort();
+   clearTimeout(stopTimer);clearTimeout(overallTimer);removeAbort();
    try{await staged?.dispose()}finally{await fs.rm(dir,{recursive:true,force:true})} 
   }
  };
