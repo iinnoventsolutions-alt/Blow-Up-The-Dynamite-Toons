@@ -11,6 +11,7 @@ function createIsolatedElectronExportHarness({ipcMain,window,pageURL,windowIsUsa
  const extended=formatPolicy?.capabilities?.mp4===true&&formatPolicy?.capabilities?.mov===true;
  if(extended&&!dialog)throw new TypeError('Extended export requires trusted save dialog');
  const browser=createIsolatedBrowserIpc({ipcMain,window,pageURL,windowIsUsable,enabled:true,enableStereo:extended});
+ const owner=window.webContents;
  let runtime,output;
  try{
   const startExport=createTrustedExportBackend({
@@ -28,12 +29,19 @@ function createIsolatedElectronExportHarness({ipcMain,window,pageURL,windowIsUsa
    }}:{})
   });
  }catch(error){browser.close();throw error}
- let disposed=false;
- return Object.freeze({enabled:true,async dispose(){
-  if(disposed)return;disposed=true;
-  browser.close();
-  await output?.closeWindow(window.webContents);
-  await runtime.dispose();
+ let disposal;
+ return Object.freeze({enabled:true,dispose(){
+  if(disposal)return disposal;
+  // Unregister global handlers synchronously before any asynchronous cleanup.
+  const runtimeCleanup=runtime.dispose();
+  let browserCleanup;
+  try{browser.close();browserCleanup=Promise.resolve()}catch(error){browserCleanup=Promise.reject(error)}
+  const outputCleanup=Promise.resolve().then(()=>output?.closeWindow(owner));
+  disposal=Promise.allSettled([runtimeCleanup,browserCleanup,outputCleanup]).then(results=>{
+   const failed=results.find(result=>result.status==='rejected');
+   if(failed)throw failed.reason;
+  });
+  return disposal;
  }});
 }
 module.exports={createIsolatedElectronExportHarness};
