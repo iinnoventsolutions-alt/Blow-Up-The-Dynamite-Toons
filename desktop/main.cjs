@@ -73,7 +73,8 @@ app.whenReady().then(async () => {
   ipcMain.on('project:dirty', (event, value) => { trusted(event); if (typeof value === 'boolean') dirty = value; });
   ipcMain.on('project:close-after-save', (event) => { trusted(event); if (!dirty) closeWindow(win); });
   ipcMain.on('project:cancel-close', (event) => { trusted(event); quitRequested = false; });
-  ipcMain.on('app:renderer-ready', (event) => { trusted(event); if (pendingAction) { const name = pendingAction; pendingAction = null; sendToWindow(win, 'app:action', name); } });
+  let publishExportCapabilities = () => {};
+  ipcMain.on('app:renderer-ready', (event) => { trusted(event); publishExportCapabilities(); if (pendingAction) { const name = pendingAction; pendingAction = null; sendToWindow(win, 'app:action', name); } });
   const action = (name) => () => {
     if (windowIsUsable(win)) { sendToWindow(win, 'app:action', name); return; }
     pendingAction = name;
@@ -105,14 +106,15 @@ app.whenReady().then(async () => {
     const isolatedExportRuntime = exportOptIn
       ? createIsolatedElectronExportHarness({ipcMain, window: thisWindow, pageURL, windowIsUsable, registry: exportProjects, resourcesPath: process.resourcesPath, dialog, formatPolicy, enabled: true})
       : createIsolatedExportRuntime({ipcMain, window: thisWindow, pageURL, windowIsUsable});
-    thisWindow.webContents.on('did-finish-load', () => {
+    publishExportCapabilities = () => {
       // Legacy developer control visibility is separate from production runtime readiness.
       if (windowIsUsable(thisWindow)) {
         thisWindow.webContents.send('isolated-export:available', exportOptIn && testExportOptIn);
         thisWindow.webContents.send('isolated-export:capabilities', {webm:true,mp4:exportOptIn && formatPolicy.capabilities.mp4,mov:exportOptIn && formatPolicy.capabilities.mov});
       }
-    });
-    thisWindow.on('closed', () => { void isolatedExportRuntime.dispose().catch(() => {}); });
+    };
+    thisWindow.webContents.on('did-finish-load', publishExportCapabilities);
+    thisWindow.on('closed', () => { void isolatedExportRuntime.dispose().catch(error => console.error('[Export] Window cleanup failed:', error?.name ?? 'Error')); });
     thisWindow.on('closed', () => {
       if (win === thisWindow) win = null;
       closePrompt = false;
