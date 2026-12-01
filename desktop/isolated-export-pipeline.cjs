@@ -1,6 +1,7 @@
 /** N3.17-E isolated frame/audio-to-FFmpeg pipeline. Not registered in production Electron. */
+const {isEncodedArtifact,disposeEncodedArtifact}=require('./isolated-encoded-artifact.cjs');
 const {createIsolatedFfmpegSink}=require('./isolated-ffmpeg-sink.cjs');
-function createIsolatedExportPipeline({resourcesPath,renderFrame,renderAudio,createStereoTransport,frameCount,sinkFactory=createIsolatedFfmpegSink,maxRawBytes=512*1024*1024}={}){
+function createIsolatedExportPipeline({resourcesPath,renderFrame,renderAudio,createStereoTransport,frameCount,sinkFactory=createIsolatedFfmpegSink,maxRawBytes=512*1024*1024,diskBacked=false}={}){
  if(typeof renderFrame!=='function'||typeof renderAudio!=='function'||typeof sinkFactory!=='function')throw new TypeError('Export pipeline dependencies required');
  if(!Number.isSafeInteger(frameCount)||frameCount<1||frameCount>100000)throw new RangeError('Invalid frame count');
  return async function startExport(request,{signal,report}){
@@ -11,7 +12,8 @@ function createIsolatedExportPipeline({resourcesPath,renderFrame,renderAudio,cre
   if(format!=='webm'&&(width%2||height%2))throw new RangeError('MP4/MOV requires even dimensions');
   const frameBytes=width*height*4;
   if(!Number.isSafeInteger(frameBytes)||frameBytes<1||frameBytes>64*1024*1024)throw new RangeError('Invalid dimensions');
-  const sink=await sinkFactory({resourcesPath,width,height,fps,signal,maxRawBytes,...(format==='webm'?{}:{format})});
+  const sink=await sinkFactory({resourcesPath,width,height,fps,signal,maxRawBytes,...(diskBacked?{diskBacked:true}:{}),...(format==='webm'?{}:{format})});
+  let output;
   try{
    signal.throwIfAborted();report(0);
    if(format!=='webm'&&typeof createStereoTransport==='function'){
@@ -33,12 +35,13 @@ function createIsolatedExportPipeline({resourcesPath,renderFrame,renderAudio,cre
     signal.throwIfAborted();report((index+1)/(frameCount+1));
    }
    signal.throwIfAborted();report((frameCount+.5)/(frameCount+1));
-   const output=await sink.finish(signal);
+   output=await sink.finish(signal);
    signal.throwIfAborted();
-   if(!(output instanceof Uint8Array)||output.byteLength>512*1024*1024)throw new RangeError('Invalid encoded output');
+   if(!(diskBacked&&isEncodedArtifact(output)&&output.format===format)&&(!(output instanceof Uint8Array)||output.byteLength>512*1024*1024))throw new RangeError('Invalid encoded output');
    report(1);
    return output;
-  }finally{await sink.dispose()}
+  }catch(error){if(isEncodedArtifact(output))await disposeEncodedArtifact(output);throw error}
+  finally{try{await sink.dispose()}catch(error){if(isEncodedArtifact(output))await disposeEncodedArtifact(output);throw error}}
  };
 }
 module.exports={createIsolatedExportPipeline};
