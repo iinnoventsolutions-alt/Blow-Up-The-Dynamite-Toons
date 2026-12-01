@@ -3,7 +3,11 @@
  * Main process must authenticate the IPC sender and own project metadata.
  */
 import type {Project} from './model.ts';
-import {projectFrames} from './model.ts';
+import {projectFrames,panelAtFrame,panelStart,cameraAt} from './model.ts';
+import {sceneStart} from './camera.ts';
+import {resolveCompatibleCamera} from './sequential-camera.ts';
+import {transitionAt} from './transitions.ts';
+import type {StaticFrameCache} from './static-frame-cache.ts';
 
 import type {StereoChunkSource} from './deterministic-stereo-audio.ts';
 export type IsolatedBrowserRequest={token:string;kind:'frame'|'audio'|'stereo-begin'|'stereo-chunk'|'stereo-cancel';sessionId?:string;geometry?:{width:number;height:number};index?:number;totalFrames?:number;startFrame?:number};
@@ -12,7 +16,7 @@ export interface IsolatedBrowserChannel {
  onRequest:(callback:(request:IsolatedBrowserRequest)=>void)=>()=>void;
  reply:(message:IsolatedBrowserReply)=>void;
 }
-export function attachIsolatedStoryboardRenderer(channel:IsolatedBrowserChannel,getProject:()=>Project|null,enableStereo=false){
+export function attachIsolatedStoryboardRenderer(channel:IsolatedBrowserChannel,getProject:()=>Project|null,enableStereo=false,getCache?: (project:Project)=>StaticFrameCache|undefined){
  let closed=false;
  let stereo:StereoChunkSource|null=null,stereoProject:Project|null=null,next=0,stereoBusy=false;
  let stereoSession:string|undefined,stereoController:AbortController|undefined;
@@ -64,7 +68,14 @@ export function attachIsolatedStoryboardRenderer(channel:IsolatedBrowserChannel,
         const scale=Math.min(1,1920/Math.max(project.width,project.height));
         if(!enableStereo||geometry.width!==Math.floor(project.width*scale/2)*2||geometry.height!==Math.floor(project.height*scale/2)*2||geometry.width<2||geometry.height<2)throw new Error('Invalid export geometry');
        }
-       const frame=await renderIsolatedProjectFrame(project,request.index!,{signal:controller.signal,width:geometry?.width??project.width,height:geometry?.height});
+       const index=request.index!,width=geometry?.width??project.width,height=geometry?.height??project.height;
+       const render=()=>renderIsolatedProjectFrame(project,index,{signal:controller.signal,width,height:geometry?.height});
+       const cache=getCache?.(project);
+       const frame=cache?await (async()=>{
+        const entry=panelAtFrame(project,index);
+        const camera=entry.scene.sequentialCamera?resolveCompatibleCamera(project,entry.scene.id,entry.panel.id,index-panelStart(project,entry.panel.id)).pose:cameraAt(entry.scene,index-sceneStart(project,entry.scene),project);
+        return cache.render({session:cache,snapshot:project,index,sceneId:entry.scene.id,panelId:entry.panel.id,width,height,transitionActive:!!transitionAt(project,index),camera},Math.round(index*1e6/project.fps),render,controller.signal);
+       })():await render();
        if(frame.width!==(geometry?.width??project.width)||frame.height!==(geometry?.height??project.height))throw new Error('Unexpected rendered geometry');
        return {index:frame.index,timestampUs:frame.timestampUs,pixels:frame.pixels};
       })()
