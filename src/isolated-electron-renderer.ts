@@ -10,7 +10,7 @@ import {transitionAt} from './transitions.ts';
 import type {StaticFrameCache} from './static-frame-cache.ts';
 
 import type {StereoChunkSource} from './deterministic-stereo-audio.ts';
-export type IsolatedBrowserRequest={token:string;kind:'frame'|'audio'|'stereo-begin'|'stereo-chunk'|'stereo-cancel';sessionId?:string;geometry?:{width:number;height:number};index?:number;totalFrames?:number;startFrame?:number};
+export type IsolatedBrowserRequest={token:string;kind:'frame'|'audio'|'stereo-begin'|'stereo-chunk'|'stereo-cancel';sessionId?:string;allowReuse?:boolean;geometry?:{width:number;height:number};index?:number;totalFrames?:number;startFrame?:number};
 export type IsolatedBrowserReply={token:string;kind:'frame'|'audio'|'stereo-begin'|'stereo-chunk'|'stereo-cancel';sessionId?:string;data:unknown;error?:string};
 export interface IsolatedBrowserChannel {
  onRequest:(callback:(request:IsolatedBrowserRequest)=>void)=>()=>void;
@@ -31,7 +31,7 @@ export function attachIsolatedStoryboardRenderer(channel:IsolatedBrowserChannel,
   if(closed||!request||typeof request.token!=='string'||!/^[-a-zA-Z0-9]{1,120}$/.test(request.token)||
      (request.kind!=='frame'&&request.kind!=='audio'&&!(enableStereo===true&&(request.kind==='stereo-begin'||request.kind==='stereo-chunk'))))return;
   const isStereo=request.kind==='stereo-begin'||request.kind==='stereo-chunk';
-  if(isStereo&&request.sessionId!==undefined&&(typeof request.sessionId!=='string'||!/^[-a-zA-Z0-9]{1,120}$/.test(request.sessionId)))return;
+  if((isStereo||request.kind==='frame')&&request.sessionId!==undefined&&(typeof request.sessionId!=='string'||!/^[-a-zA-Z0-9]{1,120}$/.test(request.sessionId)))return;
   if(isStereo&&stereoBusy){channel.reply({token:request.token,kind:request.kind,sessionId:request.sessionId,data:null,error:'Export renderer busy'});return;}
   if(isStereo)stereoBusy=true;
   const controller=new AbortController();controllers.add(controller);
@@ -71,12 +71,14 @@ export function attachIsolatedStoryboardRenderer(channel:IsolatedBrowserChannel,
        const index=request.index!,width=geometry?.width??project.width,height=geometry?.height??project.height;
        const render=()=>renderIsolatedProjectFrame(project,index,{signal:controller.signal,width,height:geometry?.height});
        const cache=getCache?.(project);
+       cache?.bindSession(request.sessionId);
        const frame=cache?await (async()=>{
         const entry=panelAtFrame(project,index);
         const camera=entry.scene.sequentialCamera?resolveCompatibleCamera(project,entry.scene.id,entry.panel.id,index-panelStart(project,entry.panel.id)).pose:cameraAt(entry.scene,index-sceneStart(project,entry.scene),project);
         return cache.render({session:cache,snapshot:project,index,sceneId:entry.scene.id,panelId:entry.panel.id,width,height,transitionActive:!!transitionAt(project,index),camera},Math.round(index*1e6/project.fps),render,controller.signal);
        })():await render();
        if(frame.width!==(geometry?.width??project.width)||frame.height!==(geometry?.height??project.height))throw new Error('Unexpected rendered geometry');
+       if(request.allowReuse===true&&request.sessionId&&'reused' in frame&&frame.reused===true)return {index:frame.index,timestampUs:frame.timestampUs,width,height,reusePrevious:index-1};
        return {index:frame.index,timestampUs:frame.timestampUs,pixels:frame.pixels};
       })()
      :await (async()=>{const {mixProjectAudioInBrowser}=await import('./deterministic-project-audio.ts');return mixProjectAudioInBrowser(project,controller.signal)})();
