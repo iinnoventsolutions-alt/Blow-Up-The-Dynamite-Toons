@@ -1,7 +1,7 @@
 /** N3.17-I trusted backend composition. Not activated by production main.cjs. */
 const {validateExportRequest}=require('./isolated-export-ipc-contract.cjs');
 const {createIsolatedExportPipeline}=require('./isolated-export-pipeline.cjs');
-function createTrustedExportBackend({resourcesPath,resolveProject,renderFrame,renderAudio,sinkFactory,formatPolicy,createStereoTransport}={}){
+function createTrustedExportBackend({resourcesPath,resolveProject,renderFrame,renderAudio,sinkFactory,formatPolicy,createStereoTransport,diskBacked=false}={}){
  if(typeof resolveProject!=='function'||typeof renderFrame!=='function'||typeof renderAudio!=='function')throw new TypeError('Trusted backend dependencies required');
  return async function startExport(untrusted,{signal,report}){
   const request=formatPolicy?formatPolicy.validate(untrusted):validateExportRequest(untrusted);
@@ -21,7 +21,7 @@ function createTrustedExportBackend({resourcesPath,resolveProject,renderFrame,re
    if(Math.round(project.frameCount/request.fps*48000)>28800000)throw new RangeError('MP4/MOV duration exceeds stereo limit');
   }
   const pipeline=createIsolatedExportPipeline({
-   resourcesPath,frameCount:project.frameCount,
+   resourcesPath,frameCount:project.frameCount,diskBacked,
    renderFrame:(_,index,s)=>renderFrame(project,index,s,extended?{width,height}:undefined),
    renderAudio:(_,s)=>renderAudio(project,s),
    ...(createStereoTransport?{createStereoTransport:(_,s)=>createStereoTransport(project,s)}:{}),
