@@ -132,3 +132,57 @@ test('D7-A-R4 trusted renderer readiness republishes capabilities',()=>{
  assert.match(source,/ipcMain\.on\('app:renderer-ready', \(event\) => \{ trusted\(event\); publishExportCapabilities\(\)/);
  assert.match(source,/did-finish-load', publishExportCapabilities/);
 });
+
+function frameSessionFixture(){
+ const {EventEmitter}=require('node:events');
+ const {createIsolatedBrowserIpc,REPLY_CHANNEL}=require('../desktop/isolated-browser-ipc.cjs');
+ const ipcMain=new EventEmitter(),requests=[],pageURL='file:///test.html';
+ const webContents={mainFrame:{url:pageURL},send:(_,message)=>requests.push(message)};
+ const broker=createIsolatedBrowserIpc({ipcMain,window:{webContents},pageURL,windowIsUsable:()=>true,enabled:true});
+ const event={sender:webContents,senderFrame:webContents.mainFrame};
+ const reply=(request,sessionId=request.sessionId)=>ipcMain.emit(REPLY_CHANNEL,event,{token:request.token,kind:'frame',sessionId,data:{index:request.index,timestampUs:Math.round(request.index*1e6/24),pixels:new Uint8Array(16)}});
+ return {broker,requests,reply};
+}
+test('D8-B2.3-A frame sessions reject overlap and isolate reply identity',async()=>{
+ const {broker,requests,reply}=frameSessionFixture();
+ try{
+  const first=broker.createFrameSession();
+  assert.throws(()=>broker.createFrameSession(),/unavailable/);
+  const pending=first.frame(0,2,2,24);
+  await Promise.resolve();
+  const request=requests.at(-1);assert.ok(request.sessionId);
+  reply(request,'wrong-session');reply(request);
+  assert.equal((await pending).pixels.length,16);
+  first.close();
+  const second=broker.createFrameSession();
+  const next=second.frame(0,2,2,24);await Promise.resolve();
+  const fresh=requests.at(-1);assert.notEqual(fresh.sessionId,request.sessionId);
+  reply(fresh,request.sessionId);reply(fresh);
+  assert.equal((await next).index,0);
+  second.close();
+ }finally{broker.close()}
+});
+test('D8-B2.3-A closing pending frame session allows recovery',async()=>{
+ const {broker,requests,reply}=frameSessionFixture();
+ try{
+  const first=broker.createFrameSession(),pending=first.frame(0,2,2,24);
+  await Promise.resolve();const stale=requests.at(-1);
+  first.close();await assert.rejects(pending,/Frame session closed/);
+  const second=broker.createFrameSession(),next=second.frame(0,2,2,24);
+  await Promise.resolve();reply(stale);reply(requests.at(-1));
+  assert.equal((await next).index,0);
+  second.close();
+ }finally{broker.close()}
+});
+test('D8-B2.3-A abort releases frame session for subsequent export',async()=>{
+ const {broker,requests,reply}=frameSessionFixture();
+ try{
+  const first=broker.createFrameSession(),controller=new AbortController();
+  const pending=first.frame(0,2,2,24,controller.signal);
+  await Promise.resolve();controller.abort();
+  await assert.rejects(pending,{name:'AbortError'});
+  const second=broker.createFrameSession(),next=second.frame(0,2,2,24);
+  await Promise.resolve();reply(requests.at(-1));assert.equal((await next).index,0);
+  second.close();
+ }finally{broker.close()}
+});
