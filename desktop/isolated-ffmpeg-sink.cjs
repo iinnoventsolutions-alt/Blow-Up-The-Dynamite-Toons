@@ -1,12 +1,13 @@
 /** Isolated streaming FFmpeg sink: bounded in-flight video frames, temporary audio only. */
 const fs=require('node:fs/promises');
+const {createEncodedArtifact,disposeEncodedArtifact}=require('./isolated-encoded-artifact.cjs');
 const os=require('node:os');
 const path=require('node:path');
 const {stageStereoAudio}=require('./isolated-stereo-audio-staging.cjs');
 const {spawn}=require('node:child_process');
 const {selectExportEncoder}=require('./isolated-export-encoder-router.cjs');
 const {buildEncodingArgs}=require('./isolated-export-encoding-profile.cjs');
-async function createIsolatedFfmpegSink({resourcesPath,width,height,fps,signal,format='webm',encoderOptions,spawnProcess=spawn,maxRawBytes=512*1024*1024,encodeTimeoutMs=120000,maxEncodeElapsedMs=7200000}){
+async function createIsolatedFfmpegSink({resourcesPath,width,height,fps,signal,format='webm',encoderOptions,spawnProcess=spawn,maxRawBytes=512*1024*1024,encodeTimeoutMs=120000,maxEncodeElapsedMs=7200000,diskBacked=false}){
  if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<2||height<2||width*height*4>64*1024*1024)throw new RangeError('Invalid frame dimensions');
  if(!Number.isFinite(fps)||fps<=0||fps>240)throw new RangeError('Invalid fps');
  if(!Number.isSafeInteger(maxRawBytes)||maxRawBytes<1||maxRawBytes>2*1024*1024*1024)throw new RangeError('Invalid raw disk budget');
@@ -20,6 +21,7 @@ async function createIsolatedFfmpegSink({resourcesPath,width,height,fps,signal,f
  signal?.throwIfAborted();
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'rfdr-n315-'));
  const audioFile=path.join(dir,'audio.f32'),output=path.join(dir,'export.'+format);
+ let artifact=null,handedOff=false;
  let staged=null,audioChannels=1,audioBusy=false;
  let closed=false,count=0,hasAudio=false,child,completion,stopTimer,overallTimer,removeAbort=()=>{},failure=null;
  function ensure(s){if(closed)throw Error('Sink disposed');signal?.throwIfAborted();s?.throwIfAborted();if(failure)throw failure}
@@ -86,13 +88,21 @@ async function createIsolatedFfmpegSink({resourcesPath,width,height,fps,signal,f
    child.stdin.end();
    await completion;ensure(s);
    const stat=await fs.stat(output);if(stat.size>512*1024*1024)throw new RangeError('Encoded output budget exceeded');
+   if(diskBacked){
+    artifact=await createEncodedArtifact({directory:dir,format});
+    ensure(s);
+    await staged?.dispose();staged=null;
+    ensure(s);
+    handedOff=true;
+    return artifact;
+   }
    return new Uint8Array(await fs.readFile(output));
   },
   async dispose(){
    if(closed)return;closed=true;
    if(child&&child.exitCode===null)child.kill('SIGKILL');
    clearTimeout(stopTimer);clearTimeout(overallTimer);removeAbort();
-   try{await staged?.dispose()}finally{await fs.rm(dir,{recursive:true,force:true})} 
+   try{await staged?.dispose()}finally{if(!handedOff){if(artifact)await disposeEncodedArtifact(artifact);else await fs.rm(dir,{recursive:true,force:true})}} 
   }
  };
 }
