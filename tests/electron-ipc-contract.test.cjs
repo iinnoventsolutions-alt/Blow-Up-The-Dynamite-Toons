@@ -186,3 +186,32 @@ test('D8-B2.3-A abort releases frame session for subsequent export',async()=>{
   second.close();
  }finally{broker.close()}
 });
+
+test('D8-B2.3-B reconstructs consecutive references with independent pixel buffers',async()=>{
+ const {createIsolatedBrowserTransport}=require('../desktop/isolated-browser-transport.cjs');
+ const t=createIsolatedBrowserTransport({allowReuse:true,requestAudio:async()=>null,requestFrame:async index=>index===0?{index,timestampUs:0,pixels:new Uint8Array(16).fill(42)}:{index,timestampUs:Math.round(index*1e6/24),width:2,height:2,reusePrevious:index-1}});
+ try{
+  const a=await t.frame(0,2,2,24);a.pixels.fill(0);
+  const b=await t.frame(1,2,2,24);assert.equal(b.pixels[0],42);b.pixels.fill(1);
+  const c=await t.frame(2,2,2,24);assert.equal(c.pixels[0],42);assert.equal(c.timestampUs,83333);
+ }finally{t.close()}
+});
+test('D8-B2.3-B rejects unnegotiated, missing and malformed references',async()=>{
+ const {createIsolatedBrowserTransport}=require('../desktop/isolated-browser-transport.cjs');
+ const reference={index:1,timestampUs:41667,width:2,height:2,reusePrevious:0};
+ for(const [allowReuse,seed,patch] of [[false,true,{}],[true,false,{}],[true,true,{width:3}],[true,true,{reusePrevious:-1}],[true,true,{timestampUs:0}],[true,true,{pixels:new Uint8Array(16)}]]){
+  const t=createIsolatedBrowserTransport({allowReuse,requestAudio:async()=>null,requestFrame:async index=>index===0?{index,timestampUs:0,pixels:new Uint8Array(16)}:{...reference,...patch}});
+  try{if(seed)await t.frame(0,2,2,24);await assert.rejects(t.frame(1,2,2,24),/Invalid browser frame reuse/)}finally{t.close()}
+ }
+});
+test('D8-B2.3-B new session cannot reuse prior session pixels',async()=>{
+ const {broker,requests,reply}=frameSessionFixture();
+ try{
+  const first=broker.createFrameSession(),pending=first.frame(0,2,2,24);
+  await Promise.resolve();assert.equal(requests.at(-1).allowReuse,true);reply(requests.at(-1));await pending;first.close();
+  const second=broker.createFrameSession(),next=second.frame(1,2,2,24);
+  await Promise.resolve();
+  // Fixture replies carry full pixels; a fresh session must start without retained state.
+  reply(requests.at(-1));assert.equal((await next).index,1);second.close();
+ }finally{broker.close()}
+});
