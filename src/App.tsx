@@ -12,6 +12,7 @@ import { browserRecent,clearBrowserRecent,rememberBrowserProject,browserRecovery
 import { exportAnimatic } from './animatic-export';
 import {exportFormats,exportProfile,extendedExportProfile,exportFormatStatus,EXTENDED_EXPORT_MAX_SECONDS,EXTENDED_EXPORT_MAX_FRAMES,type ExportFormat,type ExportCapabilities,DESKTOP_ENCODED_OUTPUT_MAX_BYTES} from './export-capabilities';
 import { attachIsolatedStoryboardRenderer } from './isolated-electron-renderer';
+import {createStaticFrameCache,type StaticFrameCache} from './static-frame-cache';
 import AudioProperties from './AudioProperties';
 import type { AudioSelection } from './AudioLanes';
 import { audioContext, importAudio, releaseUnusedAudio } from './audio-engine';
@@ -74,11 +75,12 @@ export default function App() {
   useEffect(()=>window.desktop?.isolatedExport?.onCapabilities?.(setCapabilities),[]);
   const isolatedProjectRef = useRef<Project | null>(null);
   const isolatedExportSnapshotRef = useRef<Project | null>(null);
+  const isolatedFrameCacheRef = useRef<StaticFrameCache | null>(null);
   isolatedProjectRef.current = project ?? null;
   useEffect(() => {
     const channel = window.desktop?.isolatedExport;
     if (!channel) return;
-    return attachIsolatedStoryboardRenderer(channel, () => isolatedExportSnapshotRef.current ?? isolatedProjectRef.current,capabilities.mp4&&capabilities.mov);
+    return attachIsolatedStoryboardRenderer(channel, () => isolatedExportSnapshotRef.current ?? isolatedProjectRef.current,capabilities.mp4&&capabilities.mov,p=>p===isolatedExportSnapshotRef.current?isolatedFrameCacheRef.current??undefined:undefined);
   }, [capabilities.mp4,capabilities.mov]);
   const [inspectorTab, setInspectorTab] = useState<'Tools'|'Camera'|'Panel'|'Layers'>('Panel');
   const [maskOutsideCamera,setMaskOutsideCamera] = useState(false);
@@ -303,6 +305,7 @@ export default function App() {
     setExportProgress(0);
     const snapshot = structuredClone(project);
     isolatedExportSnapshotRef.current = snapshot;
+    isolatedFrameCacheRef.current = createStaticFrameCache();
     let unsubscribe: (() => void) | undefined;
     let poll: ReturnType<typeof setInterval> | undefined;
     let sessionId: string | undefined;
@@ -345,6 +348,8 @@ export default function App() {
       if (poll) clearInterval(poll);
       unsubscribe?.();
       removeAbortListener?.();
+      isolatedFrameCacheRef.current?.clear();
+      isolatedFrameCacheRef.current = null;
       isolatedExportSnapshotRef.current = null;
       busyRef.current = false;
       exportAbort.current = null;
