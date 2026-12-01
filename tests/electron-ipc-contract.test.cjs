@@ -140,7 +140,7 @@ function frameSessionFixture(){
  const webContents={mainFrame:{url:pageURL},send:(_,message)=>requests.push(message)};
  const broker=createIsolatedBrowserIpc({ipcMain,window:{webContents},pageURL,windowIsUsable:()=>true,enabled:true});
  const event={sender:webContents,senderFrame:webContents.mainFrame};
- const reply=(request,sessionId=request.sessionId)=>ipcMain.emit(REPLY_CHANNEL,event,{token:request.token,kind:'frame',sessionId,data:{index:request.index,timestampUs:Math.round(request.index*1e6/24),pixels:new Uint8Array(16)}});
+ const reply=(request,sessionId=request.sessionId,data={index:request.index,timestampUs:Math.round(request.index*1e6/24),pixels:new Uint8Array(16)})=>ipcMain.emit(REPLY_CHANNEL,event,{token:request.token,kind:'frame',sessionId,data});
  return {broker,requests,reply};
 }
 test('D8-B2.3-A frame sessions reject overlap and isolate reply identity',async()=>{
@@ -211,7 +211,8 @@ test('D8-B2.3-B new session cannot reuse prior session pixels',async()=>{
   await Promise.resolve();assert.equal(requests.at(-1).allowReuse,true);reply(requests.at(-1));await pending;first.close();
   const second=broker.createFrameSession(),next=second.frame(1,2,2,24);
   await Promise.resolve();
-  // Fixture replies carry full pixels; a fresh session must start without retained state.
-  reply(requests.at(-1));assert.equal((await next).index,1);second.close();
+  const request=requests.at(-1);
+  reply(request,request.sessionId,{index:1,timestampUs:41667,width:2,height:2,reusePrevious:0});
+  await assert.rejects(next,/Invalid browser frame reuse/);second.close();
  }finally{broker.close()}
 });
