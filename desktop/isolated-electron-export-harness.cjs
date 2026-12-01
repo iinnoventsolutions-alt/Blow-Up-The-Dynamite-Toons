@@ -14,12 +14,18 @@ function createIsolatedElectronExportHarness({ipcMain,window,pageURL,windowIsUsa
  const owner=window.webContents;
  let runtime,output;
  try{
-  const startExport=createTrustedExportBackend({
+  const startExport=async(request,context)=>{
+   const frameSession=browser.createFrameSession();
+   try{
+   const backend=createTrustedExportBackend({
    resourcesPath,formatPolicy,...(extended?{createStereoTransport:()=>browser.createStereoSession()}:{}),resolveProject:(id,signal)=>registry.resolveProject(id,signal),
-   renderFrame:(project,index,signal,geometry)=>browser.transport.frame(index,geometry?.width??project.width,geometry?.height??project.height,project.fps,signal,geometry),
+   renderFrame:(project,index,signal,geometry)=>frameSession.frame(index,geometry?.width??project.width,geometry?.height??project.height,project.fps,signal,geometry),
    renderAudio:(_project,signal)=>browser.transport.audio(signal),
    ...(sinkFactory?{sinkFactory}:{})
   });
+   return await backend(request,context);
+   }finally{frameSession.close()}
+  };
   runtime=createIsolatedExportRuntime({ipcMain,window,pageURL,windowIsUsable,enabled:true,startExport,formatPolicy,
    ...(dialog?{saveOutput:async(owner,name,bytes,signal,format)=>{
     if(!output)output=createIsolatedExportOutput({
