@@ -18,7 +18,7 @@ function createIsolatedElectronExportHarness({ipcMain,window,pageURL,windowIsUsa
    const frameSession=browser.createFrameSession();
    try{
    const backend=createTrustedExportBackend({
-   resourcesPath,formatPolicy,...(extended?{createStereoTransport:()=>browser.createStereoSession()}:{}),resolveProject:(id,signal)=>registry.resolveProject(id,signal),
+   resourcesPath,formatPolicy,diskBacked:!!dialog,...(extended?{createStereoTransport:()=>browser.createStereoSession()}:{}),resolveProject:(id,signal)=>registry.resolveProject(id,signal),
    renderFrame:(project,index,signal,geometry)=>frameSession.frame(index,geometry?.width??project.width,geometry?.height??project.height,project.fps,signal,geometry),
    renderAudio:(_project,signal)=>browser.transport.audio(signal),
    ...(sinkFactory?{sinkFactory}:{})
