@@ -6,7 +6,7 @@
 import type {Project} from './model.ts';
 import {preloadImages} from './render.ts';
 import {paintPlayback} from './playback-render.ts';
-import {inspectDeterministicProject} from './deterministic-project-adapter.ts';
+import {resolveArtworkFrame} from './deterministic-artwork-frame.ts';
 
 export interface N36RenderedFrame {
   index:number;
@@ -24,15 +24,9 @@ export async function renderIsolatedProjectFrame(
   signal?.throwIfAborted();
   const width=options.width??Math.min(project.width,1920);
   if(!Number.isSafeInteger(width)||width<1||width>2400)throw new RangeError('Invalid isolated render width.');
-  const schedule=inspectDeterministicProject(project,signal);
-  if(!Number.isSafeInteger(index)||index<0||index>=schedule.totalFrames)throw new RangeError('Frame outside project timeline.');
+  const frame=resolveArtworkFrame(project,index,signal);
   if(typeof document==='undefined')throw new Error('N3.6 requires a browser canvas environment.');
-  const frame=schedule.frames[index];
-  const from=project.scenes.flatMap(s=>s.panels).find(p=>p.id===frame.panelId);
-  if(!from)throw new Error('Missing frame panel.');
-  const to=frame.transition
-    ?project.scenes.flatMap(s=>s.panels).find(p=>p.id===frame.transition!.toId)
-    :undefined;
+  const {from,to}=frame;
   // Prepare exactly the visible panel(s); a transition needs both.
   await Promise.all([from,...(to?[to]:[])].map(p=>preloadImages(p)));
   signal?.throwIfAborted();
