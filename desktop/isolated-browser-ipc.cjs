@@ -13,7 +13,7 @@ function createIsolatedBrowserIpc({ipcMain,window,pageURL,windowIsUsable,enabled
  if(!enabled)return Object.freeze({enabled:false,close(){},transport:null});
  if(!ipcMain||typeof ipcMain.on!=='function'||typeof ipcMain.removeListener!=='function'||!window?.webContents||typeof window.webContents.send!=='function'||typeof windowIsUsable!=='function')
   throw new TypeError('Trusted Electron IPC dependencies required');
- let closed=false,pending=null,activeStereo=null;
+ let closed=false,pending=null,activeStereo=null,activeFrame=null;
  function notifyCancel(sessionId){try{if(windowIsUsable(window))window.webContents.send(REQUEST_CHANNEL,{token:randomUUID(),kind:'stereo-cancel',sessionId})}catch{}}
  const check=event=>assertTrustedSender(event,window,pageURL,windowIsUsable);
  function onReply(event,message){
@@ -59,6 +59,23 @@ function createIsolatedBrowserIpc({ipcMain,window,pageURL,windowIsUsable,enabled
   requestAudio:signal=>request('audio',undefined,signal),
   frameTimeoutMs,audioTimeoutMs
  });
+ function createFrameSession(){
+  if(closed||activeFrame)throw new Error('Frame session unavailable');
+  const sessionId=randomUUID();
+  const inner=createIsolatedBrowserTransport({
+   requestFrame:(index,signal,geometry)=>request('frame',index,signal,{sessionId,...(geometry?{geometry}:{})}),
+   requestAudio:signal=>request('audio',undefined,signal),
+   frameTimeoutMs,audioTimeoutMs
+  });
+  let ended=false;
+  function closeSession(){
+   if(ended)return;ended=true;inner.close();
+   if(pending?.sessionId===sessionId){const entry=pending;pending=null;entry.cleanup();entry.reject(new Error('Frame session closed'))}
+   if(activeFrame===session)activeFrame=null;
+  }
+  const session=Object.freeze({frame:async(...args)=>{try{return await inner.frame(...args)}catch(error){closeSession();throw error}},close:closeSession});
+  activeFrame=session;return session;
+ }
  function createStereoSession(){
   if(closed||enableStereo!==true||activeStereo)throw new Error('Stereo session unavailable');
   const sessionId=randomUUID();
@@ -77,9 +94,9 @@ function createIsolatedBrowserIpc({ipcMain,window,pageURL,windowIsUsable,enabled
  function close(){
   if(closed)return;closed=true;
   ipcMain.removeListener(REPLY_CHANNEL,onReply);
-  transport.close();stereo?.close();activeStereo?.close();
+  transport.close();activeFrame?.close();stereo?.close();activeStereo?.close();
   if(pending){const entry=pending;pending=null;entry.cleanup();entry.reject(new Error('Browser IPC closed'))}
  }
- return Object.freeze({enabled:true,transport,...(stereo?{stereo,createStereoSession}:{}),close,channels:Object.freeze({request:REQUEST_CHANNEL,reply:REPLY_CHANNEL})});
+ return Object.freeze({enabled:true,transport,createFrameSession,...(stereo?{stereo,createStereoSession}:{}),close,channels:Object.freeze({request:REQUEST_CHANNEL,reply:REPLY_CHANNEL})});
 }
 module.exports={createIsolatedBrowserIpc,REQUEST_CHANNEL,REPLY_CHANNEL};
