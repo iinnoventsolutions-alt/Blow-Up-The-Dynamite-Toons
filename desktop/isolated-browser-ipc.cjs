@@ -63,7 +63,8 @@ function createIsolatedBrowserIpc({ipcMain,window,pageURL,windowIsUsable,enabled
   if(closed||activeFrame)throw new Error('Frame session unavailable');
   const sessionId=randomUUID();
   const inner=createIsolatedBrowserTransport({
-   requestFrame:(index,signal,geometry)=>request('frame',index,signal,{sessionId,...(geometry?{geometry}:{})}),
+   allowReuse:true,
+   requestFrame:(index,signal,geometry)=>request('frame',index,signal,{sessionId,allowReuse:true,...(geometry?{geometry}:{})}),
    requestAudio:signal=>request('audio',undefined,signal),
    frameTimeoutMs,audioTimeoutMs
   });
