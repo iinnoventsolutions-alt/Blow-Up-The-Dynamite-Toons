@@ -67,6 +67,13 @@ try{
   const frameMetadata=execFileSync('ffprobe',['-v','error','-select_streams','v:0','-show_entries','frame=best_effort_timestamp_time,pict_type','-of','csv=p=0','test-results/audio-animatic.webm'],{encoding:'utf8'});
   console.log('Animatic frame count diagnostic: '+JSON.stringify({expected:72,decoded:dissolveSamples.length,probed:frameMetadata.trim().split(/\r?\n/).filter(Boolean).length}));
   console.log('Animatic encoded frame timestamps/types: '+frameMetadata.slice(0,10000));
+  // Container duration can be patched independently of actual recorded video coverage.
+  const timestamps=frameMetadata.trim().split(/\r?\n/).filter(Boolean).map(line=>Number(line.split(',')[0]));
+  assert(timestamps.length>0&&timestamps.every(Number.isFinite),'Video frame timestamps are finite');
+  const lastVideoTimestamp=Math.max(...timestamps);
+  console.log('Animatic timeline coverage: '+JSON.stringify({expectedSeconds:3,lastVideoTimestamp,toleranceSeconds:.125}));
+  assert(lastVideoTimestamp>=3-.125,'Recorded video reaches the final three project-frame intervals: '+lastVideoTimestamp);
+
   console.log('Animatic dissolve diagnostic samples: '+JSON.stringify(dissolveSamples));
   if(!dissolveSamples.some(({r,b})=>r>40&&b>40)){
    const frames=execFileSync('ffprobe',['-v','error','-select_streams','v:0','-show_entries','frame=best_effort_timestamp_time,pict_type','-of','csv=p=0','test-results/audio-animatic.webm'],{encoding:'utf8'});
