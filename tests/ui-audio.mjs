@@ -6,6 +6,25 @@ import {makeProject,makePanel,uid} from '../src/model.ts';
 const server=spawn(process.execPath,['desktop/preview.cjs'],{stdio:'ignore'});for(let i=0;i<100;i++){try{if((await fetch('http://127.0.0.1:4317')).ok)break;}catch{}await new Promise(r=>setTimeout(r,100));}
 const browser=await chromium.launch({headless:true,...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{})});const page=await browser.newPage({viewport:{width:1500,height:1000},acceptDownloads:true});page.setDefaultTimeout(10000);const errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());const wait=()=>page.waitForTimeout(220);
 await page.addInitScript(()=>{window.audioStarts=[];window.audioStops=0;const make=AudioContext.prototype.createBufferSource;AudioContext.prototype.createBufferSource=function(){const source=make.call(this),connect=source.connect.bind(source);let gain;source.connect=(node,...args)=>{gain=node.gain;return connect(node,...args);};const start=source.start.bind(source),stop=source.stop.bind(source);source.start=(...args)=>{window.audioStarts.push({args,anchor:this.currentTime,length:source.buffer?.length,get gain(){return gain?.value;}});return start(...args);};source.stop=(...args)=>{window.audioStops++;return stop(...args);};return source;};});
+// Test-only observation of native recorder chunks and canvas capture requests.
+await page.addInitScript(()=>{
+ window.recordingDiagnostics=[];
+ const start=MediaRecorder.prototype.start;
+ MediaRecorder.prototype.start=function(...args){
+  const entry={chunks:[],events:[],captures:[],started:performance.now()};
+  window.recordingDiagnostics.push(entry);
+  this.addEventListener('dataavailable',e=>{if(e.data.size)entry.chunks.push(e.data);entry.events.push({type:'data',time:performance.now()-entry.started,size:e.data.size});});
+  this.addEventListener('stop',()=>entry.events.push({type:'stop',time:performance.now()-entry.started}));
+  this.addEventListener('error',()=>entry.events.push({type:'error',time:performance.now()-entry.started}));
+  for(const track of this.stream.getVideoTracks()){
+   if(typeof track.requestFrame==='function'){
+    const request=track.requestFrame.bind(track);
+    track.requestFrame=function(...a){entry.captures.push(performance.now()-entry.started);return request(...a);};
+   }
+  }
+  return start.apply(this,args);
+ };
+});
 const load=async p=>{await page.locator('input[type=file]').first().setInputFiles({name:'audio.issb',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(p))});await wait();};
 const save=async()=>{const pending=page.waitForEvent('download');await page.getByRole('button',{name:'Save project',exact:true}).click();const value=JSON.parse(await readFile(await (await pending).path(),'utf8'));await page.getByRole('button',{name:'Save project',exact:true}).waitFor();return value;};
 function wav(frequency,duration=2){const rate=16000,n=rate*duration,b=Buffer.alloc(44+n*2);b.write('RIFF');b.writeUInt32LE(36+n*2,4);b.write('WAVEfmt ',8);b.writeUInt32LE(16,16);b.writeUInt16LE(1,20);b.writeUInt16LE(1,22);b.writeUInt32LE(rate,24);b.writeUInt32LE(rate*2,28);b.writeUInt16LE(2,32);b.writeUInt16LE(16,34);b.write('data',36);b.writeUInt32LE(n*2,40);for(let i=0;i<n;i++)b.writeInt16LE(Math.round(Math.sin(i/rate*2*Math.PI*frequency)*8000),44+i*2);return b;}
@@ -21,7 +40,24 @@ try{
  // Playback seek schedules from the correct trimmed source position, across views.
  await page.getByRole('button',{name:'Go to clip start',exact:true}).click();await page.evaluate(()=>window.audioStarts=[]);await page.getByLabel('Timeline playback controls',{exact:true}).getByRole('button',{name:'Play',exact:true}).click();await page.waitForTimeout(350);assert.equal(await page.evaluate(()=>window.audioStarts.length),2);const calls=await page.evaluate(()=>window.audioStarts);assert(calls.some(c=>Math.abs(c.args[1]-.25)<.001));await page.getByRole('button',{name:'Mute Music',exact:true}).click();await page.waitForTimeout(100);assert(await page.getByLabel('Timeline playback controls',{exact:true}).getByRole('button',{name:'Pause',exact:true}).isVisible(),'Mix controls keep playback running');assert.equal(await page.evaluate(()=>window.audioStarts.length),2,'Mixer updates do not restart sources');assert.equal(await page.evaluate(()=>window.audioStarts.filter(s=>s.gain>.05).length),1);await page.getByRole('button',{name:'Mute Music',exact:true}).click();await page.getByLabel('Timeline playback controls',{exact:true}).getByTitle('Stop playback',{exact:true}).click();assert.equal(await page.getByRole('slider',{name:'Timeline playhead',exact:true}).getAttribute('aria-valuenow'),'0');await page.screenshot({path:'test-results/audio-timeline.png'});
  saved=await save();await load(saved);assert.deepEqual((await save()).audioAssets,saved.audioAssets);await page.evaluate(()=>window.audioStarts=[]);await page.getByLabel('Drawing playback controls',{exact:true}).getByRole('button',{name:'Play',exact:true}).click();await page.waitForTimeout(200);assert.equal(await page.evaluate(()=>window.audioStarts.length),2);await page.getByLabel('Drawing playback controls',{exact:true}).getByTitle('Stop playback',{exact:true}).click();await page.getByRole('button',{name:'Pitch',exact:true}).click();await page.evaluate(()=>window.audioStarts=[]);await page.locator('.pitch-controls').getByRole('button',{name:'Play',exact:true}).click();await page.waitForTimeout(250);assert.equal(await page.evaluate(()=>window.audioStarts.length),2);await page.locator('.pitch-controls').getByRole('button',{name:'Pause',exact:true}).click();
- await page.getByRole('button',{name:'Timeline',exact:true}).click();const download=page.waitForEvent('download',{timeout:30000});await page.getByRole('button',{name:'Export animatic',exact:true}).click();await page.locator('dialog').filter({has:page.getByRole('heading',{name:'Export animatic',exact:true})}).getByRole('button',{name:'Export WebM',exact:true}).click();const video=await download.catch(async error=>{console.error('P4-B audio export diagnostic:',JSON.stringify(await page.evaluate(()=>({toast:document.querySelector('.toast')?.textContent||'',dialogs:[...document.querySelectorAll('dialog')].map(d=>({open:d.open,text:d.textContent?.slice(0,350)})),progress:[...document.querySelectorAll('progress')].map(p=>({value:p.value,max:p.max}))}))));throw error;});await video.saveAs('test-results/audio-animatic.webm');const probe=JSON.parse(execFileSync('ffprobe',['-v','quiet','-show_streams','-show_format','-of','json','test-results/audio-animatic.webm'],{encoding:'utf8'}));assert(probe.streams.some(s=>s.codec_type==='video'&&s.width===1920&&s.height===1080));assert(probe.streams.some(s=>s.codec_type==='audio'));assert(Math.abs(Number(probe.format.duration)-3)<.05,'WebM includes finite storyboard duration');const dissolveSamples=[];
+ await page.getByRole('button',{name:'Timeline',exact:true}).click();const download=page.waitForEvent('download',{timeout:30000});await page.getByRole('button',{name:'Export animatic',exact:true}).click();await page.locator('dialog').filter({has:page.getByRole('heading',{name:'Export animatic',exact:true})}).getByRole('button',{name:'Export WebM',exact:true}).click();const video=await download.catch(async error=>{console.error('P4-B audio export diagnostic:',JSON.stringify(await page.evaluate(()=>({toast:document.querySelector('.toast')?.textContent||'',dialogs:[...document.querySelectorAll('dialog')].map(d=>({open:d.open,text:d.textContent?.slice(0,350)})),progress:[...document.querySelectorAll('progress')].map(p=>({value:p.value,max:p.max}))}))));throw error;});await video.saveAs('test-results/audio-animatic.webm');
+ const rawRecording=await page.evaluate(async()=>{
+  const entry=window.recordingDiagnostics.at(-1);
+  if(!entry||!entry.chunks.length)throw new Error('Missing raw recorder diagnostic');
+  const blob=new Blob(entry.chunks,{type:'video/webm'});
+  return {bytes:Array.from(new Uint8Array(await blob.arrayBuffer())),events:entry.events,captures:entry.captures};
+ });
+ await writeFile('test-results/audio-animatic-unpatched.webm',Buffer.from(rawRecording.bytes));
+ console.log('Native recorder diagnostic: '+JSON.stringify({bytes:rawRecording.bytes.length,events:rawRecording.events,captures:rawRecording.captures}));
+ for(const file of ['test-results/audio-animatic-unpatched.webm','test-results/audio-animatic.webm']){
+  try{
+   const frames=execFileSync('ffprobe',['-v','error','-select_streams','v:0','-show_entries','frame=best_effort_timestamp_time,pict_type','-of','csv=p=0',file],{encoding:'utf8'});
+   const rgb=execFileSync('ffmpeg',['-v','error','-i',file,'-map','0:v:0','-vf','scale=1:1','-fps_mode','passthrough','-pix_fmt','rgb24','-f','rawvideo','pipe:1']);
+   const samples=[];for(let i=0;i+2<rgb.length;i+=3)samples.push({r:rgb[i],g:rgb[i+1],b:rgb[i+2]});
+   console.log('Recording integrity comparison: '+JSON.stringify({file,frames:frames.trim().split(/\r?\n/).filter(Boolean),decoded:samples.length,dissolve:samples.some(({r,b})=>r>40&&b>40),green:samples.some(({r,g,b})=>g>150&&r<40&&b<40)}));
+  }catch(error){console.error('Recording integrity diagnostic failed: '+file+' '+error.message);}
+ }
+ const probe=JSON.parse(execFileSync('ffprobe',['-v','quiet','-show_streams','-show_format','-of','json','test-results/audio-animatic.webm'],{encoding:'utf8'}));assert(probe.streams.some(s=>s.codec_type==='video'&&s.width===1920&&s.height===1080));assert(probe.streams.some(s=>s.codec_type==='audio'));assert(Math.abs(Number(probe.format.duration)-3)<.05,'WebM includes finite storyboard duration');const dissolveSamples=[];
   // Decode every recorded frame without synthesizing or dropping frames.
   const colors=execFileSync('ffmpeg',['-v','error','-i','test-results/audio-animatic.webm','-map','0:v:0','-vf','scale=1:1','-fps_mode','passthrough','-pix_fmt','rgb24','-f','rawvideo','pipe:1']);
   assert(colors.length>0&&colors.length%3===0,'Decoded video contains complete RGB samples');
