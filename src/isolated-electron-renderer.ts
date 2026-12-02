@@ -1,3 +1,4 @@
+import {capacity} from './stereo-capacity.ts';
 /** RFDR production-integration candidate: real storyboard renderer-side IPC responder.
  * Explicitly opt-in; no production preload, main, or UI activation here.
  * Main process must authenticate the IPC sender and own project metadata.
@@ -43,8 +44,8 @@ export function attachIsolatedStoryboardRenderer(channel:IsolatedBrowserChannel,
     const data=request.kind==='stereo-begin'
      ?await (async()=>{
        stereo=null;stereoProject=null;next=0;stereoSession=request.sessionId;
-       const expected=Math.round(projectFrames(project)/project.fps*48000);
-       if(request.totalFrames!==expected||expected<1||expected>28800000)throw new RangeError('Invalid stereo duration');
+       const expected=Math.round(projectFrames(project)/project.fps*capacity.SAMPLE_RATE);
+       if(request.totalFrames!==expected||expected<1||expected>capacity.LEGACY_MAX_FRAMES)throw new RangeError('Invalid stereo duration');
        const {createBrowserStereoChunkSource}=await import('./deterministic-stereo-audio.ts');
        const source=await createBrowserStereoChunkSource(project,controller.signal);
        controller.signal.throwIfAborted();stereo=source;
