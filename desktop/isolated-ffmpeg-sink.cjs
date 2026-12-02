@@ -1,3 +1,4 @@
+const {capacity}=require('./stereo-capacity.cjs');
 /** Isolated streaming FFmpeg sink: bounded in-flight video frames, temporary audio only. */
 const fs=require('node:fs/promises');
 const {createEncodedArtifact,disposeEncodedArtifact}=require('./isolated-encoded-artifact.cjs');
@@ -7,10 +8,10 @@ const {stageStereoAudio}=require('./isolated-stereo-audio-staging.cjs');
 const {spawn}=require('node:child_process');
 const {selectExportEncoder}=require('./isolated-export-encoder-router.cjs');
 const {buildEncodingArgs}=require('./isolated-export-encoding-profile.cjs');
-async function createIsolatedFfmpegSink({resourcesPath,width,height,fps,signal,format='webm',encoderOptions,spawnProcess=spawn,maxRawBytes=512*1024*1024,encodeTimeoutMs=120000,maxEncodeElapsedMs=7200000,diskBacked=false}){
+async function createIsolatedFfmpegSink({resourcesPath,width,height,fps,signal,format='webm',encoderOptions,spawnProcess=spawn,maxRawBytes=capacity.LEGACY_RAW_DEFAULT_BYTES,encodeTimeoutMs=120000,maxEncodeElapsedMs=7200000,diskBacked=false}){
  if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<2||height<2||width*height*4>64*1024*1024)throw new RangeError('Invalid frame dimensions');
  if(!Number.isFinite(fps)||fps<=0||fps>240)throw new RangeError('Invalid fps');
- if(!Number.isSafeInteger(maxRawBytes)||maxRawBytes<1||maxRawBytes>2*1024*1024*1024)throw new RangeError('Invalid raw disk budget');
+ if(!Number.isSafeInteger(maxRawBytes)||maxRawBytes<1||maxRawBytes>capacity.LEGACY_RAW_MAX_BYTES)throw new RangeError('Invalid raw disk budget');
  if(!Number.isSafeInteger(encodeTimeoutMs)||encodeTimeoutMs<1||encodeTimeoutMs>600000)throw new RangeError('Invalid encode timeout');
  if(!Number.isSafeInteger(maxEncodeElapsedMs)||maxEncodeElapsedMs<encodeTimeoutMs||maxEncodeElapsedMs>14400000)throw new RangeError('Invalid overall encode timeout');
  signal?.throwIfAborted();
@@ -62,7 +63,7 @@ async function createIsolatedFfmpegSink({resourcesPath,width,height,fps,signal,f
   async writeAudio(audio,s){
    ensure(s);if(child||count||audioBusy||hasAudio)throw Error('Audio must precede streamed frames');
    if(audio===null)return;
-   if(audio.sampleRate!==48000||!(audio.samples instanceof Float32Array)||audio.samples.byteLength>128*1024*1024||audio.samples.byteLength>maxRawBytes)throw Error('Invalid audio format');
+   if(audio.sampleRate!==capacity.SAMPLE_RATE||!(audio.samples instanceof Float32Array)||audio.samples.byteLength>capacity.LEGACY_BUFFER_BYTES||audio.samples.byteLength>maxRawBytes)throw Error('Invalid audio format');
    await fs.writeFile(audioFile,Buffer.from(audio.samples.buffer,audio.samples.byteOffset,audio.samples.byteLength),{flag:'wx'});hasAudio=true;
   },
   async writeFrame(frame,s){
