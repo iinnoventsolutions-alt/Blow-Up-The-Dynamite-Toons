@@ -1,4 +1,4 @@
-import {capacity} from './stereo-capacity.ts';
+import {capacity,planStereoFrames} from './stereo-capacity.ts';
 /** D3.3-D3.1: opt-in stereo mixer; not connected to existing export routes. */
 import {audioWindows} from './audio-model.ts';
 import {projectFrames,type Project} from './model.ts';
@@ -86,6 +86,15 @@ export function createStereoChunkSource(durationSeconds:number,clips:readonly St
  if(!clips.length)return null;
  if(totalFrames>STEREO_MAX_FRAMES)throw new RangeError('Stereo duration exceeds ten-minute budget');
  if(totalFrames===0)return null;
+ return buildStereoChunkSource(totalFrames,clips,signal);
+}
+// Internal extended path only; no renderer or export route calls this entry point.
+export function createExtendedStereoChunkSource(durationSeconds:number,clips:readonly StereoClip[],signal?:AbortSignal):StereoChunkSource|null{
+ signal?.throwIfAborted();
+ const totalFrames=planStereoFrames(durationSeconds);
+ return clips.length?buildStereoChunkSource(totalFrames,clips,signal):null;
+}
+function buildStereoChunkSource(totalFrames:number,clips:readonly StereoClip[],signal?:AbortSignal):StereoChunkSource{
  const snapshot=clips.map(clip=>({...clip}));
  return Object.freeze({sampleRate:48000 as const,channels:2 as const,totalFrames,
   readChunk(startFrame:number,requestSignal?:AbortSignal){
