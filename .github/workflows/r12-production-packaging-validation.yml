@@ -68,6 +68,16 @@ jobs:
           name: renderer-isolation-macos-attempt-${{ github.run_attempt }}
           path: test-results/s1-c3-render/
           retention-days: 7
+      - name: Instrument full application export
+        if: always()
+        run: node --experimental-strip-types tests/diagnostics/s1-c3-full.mjs
+      - name: Retain full application evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-application-isolation-macos-attempt-${{ github.run_attempt }}
+          path: test-results/s1-c3-full/
+          retention-days: 7
       - name: Record browser recording checksums
         if: always()
         shell: bash
