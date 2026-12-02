@@ -1,11 +1,12 @@
+import {capacity} from './stereo-capacity.ts';
 /** D3.3-D3.1: opt-in stereo mixer; not connected to existing export routes. */
 import {audioWindows} from './audio-model.ts';
 import {projectFrames,type Project} from './model.ts';
 export type StereoSource=Pick<AudioBuffer,'sampleRate'|'length'|'numberOfChannels'|'getChannelData'>;
 export type StereoClip={source:StereoSource;startSeconds:number;trimStartSeconds:number;durationSeconds:number;gain?:number};
 export type StereoPCM={sampleRate:48000;channels:2;samples:Float32Array;durationSeconds:number};
-const RATE=48000;
-const MAX_BYTES=128*1024*1024;
+const RATE=capacity.SAMPLE_RATE;
+const MAX_BYTES=capacity.LEGACY_BUFFER_BYTES;
 function frames(seconds:number){
  if(!Number.isFinite(seconds)||seconds<0)throw new RangeError('Invalid audio time');
  const n=Math.round(seconds*RATE);
@@ -75,8 +76,8 @@ export function mixStereoAudio(durationSeconds:number,clips:readonly StereoClip[
  if(total>Math.floor(MAX_BYTES/8))throw new RangeError('Stereo PCM exceeds 128 MiB budget');
  return mixStereoRange(total,clips,0,total,signal);
 }
-export const STEREO_CHUNK_FRAMES=48000;
-export const STEREO_MAX_FRAMES=28_800_000;
+export const STEREO_CHUNK_FRAMES=capacity.CHUNK_FRAMES;
+export const STEREO_MAX_FRAMES=capacity.LEGACY_MAX_FRAMES;
 export type StereoChunk=StereoPCM&{startFrame:number;frameCount:number};
 export type StereoChunkSource={sampleRate:48000;channels:2;totalFrames:number;readChunk:(startFrame:number,signal?:AbortSignal)=>StereoChunk};
 export function createStereoChunkSource(durationSeconds:number,clips:readonly StereoClip[],signal?:AbortSignal):StereoChunkSource|null{
