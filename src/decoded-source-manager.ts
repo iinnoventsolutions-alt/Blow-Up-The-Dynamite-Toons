@@ -17,13 +17,14 @@ export function createDecodedSourceManager(budget=DECODED_SOURCE_BUDGET){
  }
  function lease(key:string,entry:Entry):SourceLease{
   entry.pins++;
-  let source:StereoSource|undefined=entry.source;
+  let held:Entry|undefined=entry;
   return Object.freeze({
-   get source(){if(!source)throw new Error('Source lease released');return source;},
+   get source(){if(!held)throw new Error('Source lease released');return held.source;},
    release(){
-    if(!source)return;
-    source=undefined;entry.pins--;
-    if(closed&&entry.pins===0&&entries.get(key)===entry){entries.delete(key);retained-=entry.bytes;}
+    const current=held;
+    if(!current)return;
+    held=undefined;current.pins--;
+    if(closed&&current.pins===0&&entries.get(key)===current){entries.delete(key);retained-=current.bytes;}
    }
   });
  }
