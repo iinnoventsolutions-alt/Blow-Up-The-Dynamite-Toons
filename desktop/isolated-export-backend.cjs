@@ -1,3 +1,4 @@
+const {capacity}=require('./stereo-capacity.cjs');
 /** N3.17-I trusted backend composition. Not activated by production main.cjs. */
 const {validateExportRequest}=require('./isolated-export-ipc-contract.cjs');
 const {createIsolatedExportPipeline}=require('./isolated-export-pipeline.cjs');
@@ -18,7 +19,7 @@ function createTrustedExportBackend({resourcesPath,resolveProject,renderFrame,re
   if(request.format==='mp4'||request.format==='mov'){
    if(typeof createStereoTransport!=='function')throw new Error('Stereo transport unavailable');
    if(request.width%2||request.height%2||Math.max(request.width,request.height)>1920)throw new RangeError('Invalid MP4/MOV export geometry');
-   if(Math.round(project.frameCount/request.fps*48000)>28800000)throw new RangeError('MP4/MOV duration exceeds stereo limit');
+   if(Math.round(project.frameCount/request.fps*capacity.SAMPLE_RATE)>capacity.LEGACY_MAX_FRAMES)throw new RangeError('MP4/MOV duration exceeds stereo limit');
   }
   const pipeline=createIsolatedExportPipeline({
    resourcesPath,frameCount:project.frameCount,diskBacked,
