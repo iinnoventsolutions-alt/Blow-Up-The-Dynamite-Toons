@@ -46,7 +46,30 @@ jobs:
       - name: Install PDF regression dependency
         run: python3 -m pip install --user pypdf fonttools
       - run: npm test
+      - name: Record diagnostic decoder versions
+        run: |
+          ffmpeg -version
+          ffprobe -version
       - run: npm run test:ui
+      - name: Record browser recording checksums
+        if: always()
+        shell: bash
+        run: |
+          for file in test-results/audio-animatic-unpatched.webm test-results/audio-animatic.webm; do
+            if [ -f "$file" ]; then
+              shasum -a 256 "$file"
+            fi
+          done
+      - name: Retain browser recording diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-recordings-ubuntu-attempt-${{ github.run_attempt }}
+          path: |
+            test-results/audio-animatic-unpatched.webm
+            test-results/audio-animatic.webm
+          if-no-files-found: warn
+          retention-days: 7
 
   security:
     runs-on: ubuntu-latest
