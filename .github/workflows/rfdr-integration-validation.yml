@@ -61,6 +61,16 @@ jobs:
           name: capture-isolation-ubuntu-attempt-${{ github.run_attempt }}
           path: test-results/s1-c3-capture/
           retention-days: 7
+      - name: Isolate application playback renderer
+        if: always()
+        run: node tests/diagnostics/s1-c3-render.mjs
+      - name: Retain renderer isolation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: renderer-isolation-ubuntu-attempt-${{ github.run_attempt }}
+          path: test-results/s1-c3-render/
+          retention-days: 7
       - name: Record browser recording checksums
         if: always()
         shell: bash
