@@ -30,7 +30,7 @@ export function createAsyncExtendedStereoChunkSource(durationSeconds:number,clip
   stats:manager.stats,dispose,
   async readChunk(startFrame:number,requestSignal?:AbortSignal):Promise<StereoChunk>{
    const signal=AbortSignal.any([lifetime.signal,...(options.signal?[options.signal]:[]),...(requestSignal?[requestSignal]:[])]);
-   signal.throwIfAborted();
+   if(signal.aborted){dispose();signal.throwIfAborted();}
    if(busy)throw new Error('Concurrent stereo chunk read');
    const frameCount=stereoChunkFrames(totalFrames,startFrame);
    busy=true;
