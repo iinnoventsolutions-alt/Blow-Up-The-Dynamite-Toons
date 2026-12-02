@@ -1,7 +1,8 @@
+const {capacity}=require('./stereo-capacity.cjs');
 /** N3.17-E isolated frame/audio-to-FFmpeg pipeline. Not registered in production Electron. */
 const {isEncodedArtifact,disposeEncodedArtifact}=require('./isolated-encoded-artifact.cjs');
 const {createIsolatedFfmpegSink}=require('./isolated-ffmpeg-sink.cjs');
-function createIsolatedExportPipeline({resourcesPath,renderFrame,renderAudio,createStereoTransport,frameCount,sinkFactory=createIsolatedFfmpegSink,maxRawBytes=512*1024*1024,diskBacked=false}={}){
+function createIsolatedExportPipeline({resourcesPath,renderFrame,renderAudio,createStereoTransport,frameCount,sinkFactory=createIsolatedFfmpegSink,maxRawBytes=capacity.LEGACY_RAW_DEFAULT_BYTES,diskBacked=false}={}){
  if(typeof renderFrame!=='function'||typeof renderAudio!=='function'||typeof sinkFactory!=='function')throw new TypeError('Export pipeline dependencies required');
  if(!Number.isSafeInteger(frameCount)||frameCount<1||frameCount>100000)throw new RangeError('Invalid frame count');
  return async function startExport(request,{signal,report}){
@@ -17,13 +18,13 @@ function createIsolatedExportPipeline({resourcesPath,renderFrame,renderAudio,cre
   try{
    signal.throwIfAborted();report(0);
    if(format!=='webm'&&typeof createStereoTransport==='function'){
-    const totalFrames=Math.round(frameCount/fps*48000);
+    const totalFrames=Math.round(frameCount/fps*capacity.SAMPLE_RATE);
     const transport=await createStereoTransport(request,signal);
     try{await sink.writeStereo(transport,totalFrames,signal)}finally{transport.close()}
    }else{
    const audio=await renderAudio(request,signal);
    signal.throwIfAborted();
-   if(audio!==null&&(!audio||audio.sampleRate!==48000||!(audio.samples instanceof Float32Array)||audio.samples.byteLength>128*1024*1024||audio.samples.byteLength>maxRawBytes))throw new RangeError('Invalid audio or raw disk budget');
+   if(audio!==null&&(!audio||audio.sampleRate!==capacity.SAMPLE_RATE||!(audio.samples instanceof Float32Array)||audio.samples.byteLength>capacity.LEGACY_BUFFER_BYTES||audio.samples.byteLength>maxRawBytes))throw new RangeError('Invalid audio or raw disk budget');
    await sink.writeAudio(audio,signal);
    }
    for(let index=0;index<frameCount;index++){
