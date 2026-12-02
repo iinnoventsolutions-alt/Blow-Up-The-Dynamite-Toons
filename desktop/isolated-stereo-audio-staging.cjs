@@ -3,9 +3,16 @@ const {capacity}=require('./stereo-capacity.cjs');
 const fs=require('node:fs/promises');
 const os=require('node:os');
 const path=require('node:path');
-async function stageStereoAudio({transport,totalFrames,signal,maxRawBytes=capacity.LEGACY_RAW_DEFAULT_BYTES}={}){
+async function stageStereoAudio(options={}){
+ return stageStereoAudioWithin(capacity.LEGACY_MAX_FRAMES,capacity.LEGACY_RAW_DEFAULT_BYTES,Infinity,options);
+}
+// Internal extended staging; production sink continues using stageStereoAudio.
+async function stageExtendedStereoAudio(options={}){
+ return stageStereoAudioWithin(capacity.STRETCH_SECONDS*capacity.SAMPLE_RATE,capacity.MAX_RAW_AUDIO_BYTES,capacity.MAX_RAW_AUDIO_BYTES,options);
+}
+async function stageStereoAudioWithin(maxFrames,defaultBudget,ceiling,{transport,totalFrames,signal,maxRawBytes=defaultBudget}={}){
  if(!transport||typeof transport.begin!=='function'||typeof transport.read!=='function'||typeof transport.close!=='function')throw new TypeError('Stereo transport required');
- if(!Number.isSafeInteger(totalFrames)||totalFrames<1||totalFrames>capacity.LEGACY_MAX_FRAMES||!Number.isSafeInteger(maxRawBytes)||maxRawBytes<1||totalFrames*capacity.BYTES_PER_FRAME>maxRawBytes)throw new RangeError('Stereo disk budget exceeded');
+ if(!Number.isSafeInteger(totalFrames)||totalFrames<1||totalFrames>maxFrames||!Number.isSafeInteger(maxRawBytes)||maxRawBytes<1||maxRawBytes>ceiling||totalFrames*capacity.BYTES_PER_FRAME>maxRawBytes)throw new RangeError('Stereo disk budget exceeded');
  let dir,handle;
  try{
   signal?.throwIfAborted();
@@ -31,7 +38,7 @@ async function stageStereoAudio({transport,totalFrames,signal,maxRawBytes=capaci
    let written=0;
    while(written<bytes.length){
     signal?.throwIfAborted();
-    const result=await handle.write(bytes,written,bytes.length-written,startFrame*8+written);
+    const result=await handle.write(bytes,written,bytes.length-written,startFrame*capacity.BYTES_PER_FRAME+written);
     if(result.bytesWritten<1)throw new Error('Incomplete stereo write');
     written+=result.bytesWritten;
    }
@@ -48,4 +55,4 @@ async function stageStereoAudio({transport,totalFrames,signal,maxRawBytes=capaci
   throw error;
  }finally{transport.close()}
 }
-module.exports={stageStereoAudio};
+module.exports={stageStereoAudio,stageExtendedStereoAudio};
