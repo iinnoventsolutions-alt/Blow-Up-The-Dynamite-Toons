@@ -16,7 +16,12 @@ function frames(seconds:number){
 function mixStereoRange(total:number,clips:readonly StereoClip[],offset:number,length:number,signal?:AbortSignal):StereoPCM{
  signal?.throwIfAborted();
  const samples=new Float32Array(length*2);
- for(const clip of clips){
+ for(const clip of clips)accumulateStereoClip(total,clip,offset,length,samples,signal);
+ signal?.throwIfAborted();
+ return {sampleRate:48000,channels:2,samples,durationSeconds:length/RATE};
+}
+/** Shared deterministic accumulation; caller owns the chunk buffer. */
+export function accumulateStereoClip(total:number,clip:StereoClip,offset:number,length:number,samples:Float32Array,signal?:AbortSignal){
   signal?.throwIfAborted();
   const s=clip.source;
   if(!Number.isFinite(s.sampleRate)||s.sampleRate<=0||!Number.isSafeInteger(s.length)||s.length<1||![1,2].includes(s.numberOfChannels))throw new RangeError('Stereo mixer requires mono or stereo source');
@@ -34,9 +39,6 @@ function mixStereoRange(total:number,clips:readonly StereoClip[],offset:number,l
    samples[index]+=l;samples[index+1]+=r;
    if(!Number.isFinite(samples[index])||!Number.isFinite(samples[index+1]))throw new RangeError('Invalid mixed audio sample');
   }
- }
- signal?.throwIfAborted();
- return {sampleRate:48000,channels:2,samples,durationSeconds:length/RATE};
 }
 async function prepareProjectStereo(project:Project,decode:(id:string,signal?:AbortSignal)=>Promise<StereoSource>,maxFrames:number,signal?:AbortSignal){
  signal?.throwIfAborted();
