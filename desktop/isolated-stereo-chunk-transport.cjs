@@ -2,6 +2,13 @@ const {capacity}=require('./stereo-capacity.cjs');
 /** Opt-in sequential stereo transport. No production activation. */
 const CHUNK=capacity.CHUNK_FRAMES,MAX=capacity.LEGACY_MAX_FRAMES;
 function createStereoChunkTransport(request){
+ return buildStereoChunkTransport(request,MAX);
+}
+// Internal extended transport; not registered with production IPC.
+function createExtendedStereoChunkTransport(request){
+ return buildStereoChunkTransport(request,capacity.STRETCH_SECONDS*capacity.SAMPLE_RATE);
+}
+function buildStereoChunkTransport(request,maxFrames){
  if(typeof request!=='function')throw new TypeError('Stereo request callback required');
  let active=false,closed=false,started=false,total=0,next=0;
  async function invoke(kind,data,signal,validate){
@@ -17,7 +24,7 @@ function createStereoChunkTransport(request){
  }
  return Object.freeze({
   async begin(expectedFrames,signal){
-   if(started||!Number.isSafeInteger(expectedFrames)||expectedFrames<1||expectedFrames>MAX)throw new RangeError('Invalid stereo session');
+   if(started||!Number.isSafeInteger(expectedFrames)||expectedFrames<1||expectedFrames>maxFrames)throw new RangeError('Invalid stereo session');
    return invoke('stereo-begin',{totalFrames:expectedFrames},signal,result=>{
     if(result!==null&&(!result||result.sampleRate!==capacity.SAMPLE_RATE||result.channels!==capacity.CHANNELS||result.totalFrames!==expectedFrames))throw new Error('Invalid stereo metadata');
     started=true;total=result===null?0:expectedFrames;
@@ -38,4 +45,4 @@ function createStereoChunkTransport(request){
   close(){closed=true}
  });
 }
-module.exports={createStereoChunkTransport};
+module.exports={createStereoChunkTransport,createExtendedStereoChunkTransport};
