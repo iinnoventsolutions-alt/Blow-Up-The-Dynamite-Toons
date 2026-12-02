@@ -48,6 +48,16 @@ jobs:
           ffmpeg -version
           ffprobe -version
       - run: npm run test:ui
+      - name: Isolate browser capture modes
+        if: always()
+        run: node tests/diagnostics/s1-c3-capture.mjs
+      - name: Retain capture isolation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capture-isolation-macos-attempt-${{ github.run_attempt }}
+          path: test-results/s1-c3-capture/
+          retention-days: 7
       - name: Record browser recording checksums
         if: always()
         shell: bash
