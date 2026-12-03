@@ -54,13 +54,20 @@ try{
  },{mono:wav(1),stereo:wav(2)});
  assert.equal(result.before,0);
  assert.equal(result.decodes,4);
- assert.deepEqual(result.samples,[[0.25,0.25],[0.25,-0.25],[0.25,0.25]]);
+ // A signed 16-bit WAV uses 32767 as the positive normalization divisor.
+ // Require PCM16-level precision without weakening channel or sign checks.
+ const positive=8192/32767,negative=-8192/32768;
+ const expected=[[positive,positive],[positive,negative],[positive,positive]];
+ for(let i=0;i<expected.length;i++)for(let channel=0;channel<2;channel++)
+  assert.ok(Math.abs(result.samples[i][channel]-expected[i][channel])<1e-6,
+   'Decoded PCM differs at chunk '+i+', channel '+channel+': '+result.samples[i][channel]);
  assert.ok(result.stats.peakAccountedBytes<=384008);
  assert.equal(result.disposed.retainedBytes,0);
  assert.equal(result.abortName,'AbortError');
  assert.equal(result.cancelledStats.retainedBytes,0);
  assert.equal(result.cancelledStats.reservedBytes,0);
- assert.deepEqual(result.recovered,[0.25,0.25]);
+ for(const sample of result.recovered)assert.ok(Math.abs(sample-8192/32767)<1e-6,
+  'Recovered PCM differs from WAV fixture');
  console.log('C1-B01 native mono/stereo, eviction, cancellation and recovery PASS',JSON.stringify(result));
  const inner=createExtendedStereoChunkTransport(async(kind,data)=>page.evaluate(async({kind,data})=>{
   const s=window.acceptanceSource;
@@ -72,8 +79,9 @@ try{
  try{
   const bytes=await readFile(artifact.audioFile);
   assert.equal(bytes.length,1152000);
-  for(const [frame,right] of [[100,0.25],[48100,-0.25],[96100,0.25]]){
-   assert.equal(bytes.readFloatLE(frame*8),0.25);assert.equal(bytes.readFloatLE(frame*8+4),right);
+  for(const [frame,right] of [[100,8192/32767],[48100,-8192/32768],[96100,8192/32767]]){
+   assert.ok(Math.abs(bytes.readFloatLE(frame*8)-8192/32767)<1e-6,'Staged left PCM mismatch at '+frame);
+   assert.ok(Math.abs(bytes.readFloatLE(frame*8+4)-right)<1e-6,'Staged right PCM mismatch at '+frame);
   }
  }finally{await artifact.dispose();}
  await page.evaluate(()=>window.acceptanceSource.dispose());
