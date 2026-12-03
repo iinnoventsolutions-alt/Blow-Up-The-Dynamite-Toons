@@ -50,7 +50,13 @@ test('B2 guarded staging failure and recovery suite',async t=>{
     return originalWrite(...writeArgs);
    });return handle;
   });
-  try{await assert.rejects(stageGuardedExtendedStereoAudio(f.options,ample),{code:'ERR_EXPORT_DISK_SPACE',cause:{code}});}
+  try{await assert.rejects(stageGuardedExtendedStereoAudio(f.options,ample),(error:unknown)=>{
+   assert.ok(error instanceof Error);
+   assert.equal((error as NodeJS.ErrnoException).code,'ERR_EXPORT_DISK_SPACE');
+   assert.ok(error.cause instanceof Error);
+   assert.equal((error.cause as NodeJS.ErrnoException).code,code);
+   return true;
+  });}
   finally{mock.mock.restore()}
   assert.equal(writes,2);assert.equal(partialBytes,48000*8);assert.equal(f.counts.close,1);await empty();
  });
