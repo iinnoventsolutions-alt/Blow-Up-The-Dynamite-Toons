@@ -12,7 +12,9 @@ export function createExtendedRendererAudioSession(project:Project,decoder:Decod
  const plan=planExtendedExport({width:Math.floor(project.width*scale/2)*2,height:Math.floor(project.height*scale/2)*2,fps:project.fps,frameCount:projectFrames(project),hasAudio:false});
  const source=createIsolatedBrowserStereoSource(project,decoder,{budget:options.budget,signal});
  let started=false,closed=false,busy=false,next=0;
- const close=()=>{if(closed)return;closed=true;lifetime.abort();source?.dispose();};
+ const close=()=>{if(closed)return;closed=true;options.signal?.removeEventListener('abort',close);lifetime.abort();source?.dispose();};
+ options.signal?.addEventListener('abort',close,{once:true});
+ if(options.signal?.aborted)close();
  function ensure(){signal.throwIfAborted();if(closed)throw new Error('Audio session closed');}
  return Object.freeze({
   begin(totalFrames:number){
