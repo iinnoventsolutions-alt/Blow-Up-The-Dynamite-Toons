@@ -67,3 +67,90 @@ test('D3-C3 unconfirmed encoder closure retains stereo and workspace until retry
  }finally{child.emit('close',null);await session.dispose();}
  const fresh=fixture({silent:true}).session;try{await fresh.run();}finally{await fresh.dispose();}assert.deepEqual(await fs.readdir(dir),[]);
 }));
+
+const {createExtendedArtifact,inspectExtendedArtifact,disposeExtendedArtifact}=require('../desktop/extended-export-artifact.cjs');
+const {exportCapacity}=require('../desktop/extended-export-capacity.cjs');
+test('D3-D3 A01 A02 A03 A06 validated transfer survives session disposal',()=>sandboxTest(async(dir:string)=>{
+ for(const format of ['mp4','mov']){
+  const {session}=fixture({format,silent:format==='mp4'});
+  let artifact:any;
+  try{
+   await assert.rejects(session.transferArtifact(),/unavailable/);
+   const result=await session.run();
+   const pending=session.transferArtifact();
+   await assert.rejects(session.transferArtifact(),/unavailable/);
+   artifact=await pending;
+   assert.deepEqual(artifact,{format,size:result.bytes});
+   assert.ok(Object.isFrozen(artifact));
+   await assert.rejects(session.transferArtifact(),/unavailable/);
+   await session.dispose();
+   assert.equal(session.stats().owned,0);
+   assert.equal(await inspectExtendedArtifact(artifact,format),result.output);
+   assert.equal((await fs.stat(result.output)).size,result.bytes);
+   await assert.rejects(inspectExtendedArtifact(artifact,format==='mp4'?'mov':'mp4'));
+   await assert.rejects(inspectExtendedArtifact({...artifact},format));
+   const cleanup=disposeExtendedArtifact(artifact);
+   assert.equal(disposeExtendedArtifact(artifact),cleanup);
+   await cleanup;await disposeExtendedArtifact(artifact);
+   await assert.rejects(inspectExtendedArtifact(artifact,format));
+  }finally{await session.dispose();if(artifact)await disposeExtendedArtifact(artifact);}
+  assert.deepEqual(await fs.readdir(dir),[]);
+ }
+}));
+test('D3-D3 A04 changed output rejected before and after transfer',()=>sandboxTest(async(dir:string)=>{
+ for(const after of [false,true]){
+  const {session}=fixture({silent:true});let artifact:any;
+  try{
+   const result=await session.run();
+   if(after)artifact=await session.transferArtifact();
+   await fs.appendFile(result.output,Buffer.from([0]));
+   if(after)await assert.rejects(inspectExtendedArtifact(artifact,'mp4'),/changed/);
+   else await assert.rejects(session.transferArtifact(),/changed/);
+  }finally{await session.dispose();if(artifact)await disposeExtendedArtifact(artifact);}
+  assert.deepEqual(await fs.readdir(dir),[]);
+ }
+}));
+test('D3-D3 A05 empty oversized and substituted artifact rejected',()=>sandboxTest(async(dir:string)=>{
+ const directory=await fs.mkdtemp(path.join(dir,'artifact-'));const file=path.join(directory,'export.mp4');
+ await fs.writeFile(file,Buffer.alloc(0));
+ await assert.rejects(createExtendedArtifact({directory,format:'mp4',validatedStat:await fs.lstat(file)}));
+ await fs.truncate(file,exportCapacity.MAX_ENCODED_BYTES+1);
+ await assert.rejects(createExtendedArtifact({directory,format:'mp4',validatedStat:await fs.lstat(file)}));
+ await fs.truncate(file,16);const validatedStat=await fs.lstat(file);
+ await fs.rename(file,file+'.old');await fs.writeFile(file,Buffer.alloc(16));
+ await assert.rejects(createExtendedArtifact({directory,format:'mp4',validatedStat}),/changed/);
+ await fs.unlink(file);await fs.symlink(file+'.old',file);
+ await assert.rejects(createExtendedArtifact({directory,format:'mp4',validatedStat}));
+}));
+test('D3-D3 A07 replaced workspace refuses cleanup and permits retry',()=>sandboxTest(async(dir:string)=>{
+ const {session}=fixture({silent:true});const result=await session.run();const artifact=await session.transferArtifact();await session.dispose();
+ const directory=path.dirname(result.output),saved=directory+'.saved';
+ await fs.rename(directory,saved);await fs.mkdir(directory);
+ try{
+  await assert.rejects(disposeExtendedArtifact(artifact),/workspace replaced/);
+  assert.ok((await fs.stat(directory)).isDirectory());
+  await assert.rejects(inspectExtendedArtifact(artifact,'mp4'));
+ }finally{await fs.rmdir(directory);await fs.rename(saved,directory);await disposeExtendedArtifact(artifact);}
+ assert.deepEqual(await fs.readdir(dir),[]);
+}));
+test('D3-D3 A08 cancellation at acquisition boundary and fresh recovery',()=>sandboxTest(async(dir:string)=>{
+ const {session}=fixture({silent:true});await session.run();
+ const pending=session.transferArtifact();const rejected=assert.rejects(pending);
+ await session.cancel();await rejected;
+ assert.equal(session.stats().owned,0);assert.deepEqual(await fs.readdir(dir),[]);
+ const fresh=fixture({silent:true}).session;let artifact:any;
+ try{await fresh.run();artifact=await fresh.transferArtifact();await fresh.cancel();assert.ok(await inspectExtendedArtifact(artifact,'mp4'));}
+ finally{await fresh.dispose();if(artifact)await disposeExtendedArtifact(artifact);}
+ assert.deepEqual(await fs.readdir(dir),[]);
+}));
+test('D3-D3 A08 cancellation while artifact filesystem inspection is pending',()=>sandboxTest(async(dir:string)=>{
+ const {session}=fixture({silent:true});const result=await session.run();
+ const original=fs.lstat;let entered!:()=>void,release!:()=>void;
+ const ready=new Promise<void>(r=>entered=r),gate=new Promise<void>(r=>release=r);
+ fs.lstat=(async(...args:any[])=>{if(args[0]===path.dirname(result.output)){entered();await gate;}return (original as any)(...args);}) as typeof fs.lstat;
+ try{
+  const pending=session.transferArtifact();const rejected=assert.rejects(pending);
+  await ready;const cancellation=session.cancel();release();await rejected;await cancellation;
+ }finally{release();fs.lstat=original;await session.dispose();}
+ assert.equal(session.stats().owned,0);assert.deepEqual(await fs.readdir(dir),[]);
+}));
