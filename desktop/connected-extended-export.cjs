@@ -1,4 +1,5 @@
 /** Isolated connected export session. Successful output remains owned until dispose. */
+const {disposeExtendedArtifact}=require('./extended-export-artifact.cjs');
 const {stageExtendedIpcAudio}=require('./extended-ipc-audio-staging.cjs');
 const {createExtendedFfmpegSink}=require('./extended-ffmpeg-sink.cjs');
 const {createExtendedExportResourceOwner}=require('./extended-export-resource-owner.cjs');
@@ -21,7 +22,7 @@ function createConnectedExtendedExport({ipc,geometry,format,resourcesPath,signal
  const controller=new AbortController();
  const lifetime=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
  const owner=createExtendedExportResourceOwner();
- let active,disposal,started=false,settled=false,disposed=false;
+ let active,disposal,sink,transferPending,started=false,settled=false,disposed=false,completed=false,transferred=false;
  function run(){
   if(started||disposed)throw new Error('Export session unavailable');
   started=true;
@@ -30,7 +31,7 @@ function createConnectedExtendedExport({ipc,geometry,format,resourcesPath,signal
    const audio=await stageExtendedIpcAudio({ipc,geometry:settings,signal:lifetime},statfs);
    const token=owner.register('staged audio',()=>audio.dispose());
    lifetime.throwIfAborted();
-   const sink=await createExtendedFfmpegSink({...sinkOptions,resourcesPath,geometry:settings,format,audio,signal:lifetime,encoderOptions});
+   sink=await createExtendedFfmpegSink({...sinkOptions,resourcesPath,geometry:settings,format,audio,signal:lifetime,encoderOptions});
    owner.register('encoder and workspace',()=>sink.dispose());
    owner.transfer(token);
    for(let index=0;index<settings.frameCount;index++){
@@ -41,20 +42,38 @@ function createConnectedExtendedExport({ipc,geometry,format,resourcesPath,signal
    }
    const result=await sink.finish();
    lifetime.throwIfAborted();
+   completed=true;
    return result;
   }).catch(error=>{controller.abort(error);return owner.fail(error);}).finally(()=>{settled=true;});
   return active;
+ }
+ function transferArtifact(){
+  if(!settled||!completed||disposed||transferred||transferPending)return Promise.reject(new Error('Connected artifact transfer unavailable'));
+  transferPending=Promise.resolve().then(async()=>{
+   lifetime.throwIfAborted();
+   if(disposed)throw Error('Connected artifact transfer interrupted');
+   const artifact=await sink.transferArtifact();
+   // Register immediately: cancellation after sink handoff must not orphan output.
+   const token=owner.register('validated artifact',()=>disposeExtendedArtifact(artifact));
+   lifetime.throwIfAborted();
+   if(disposed)throw Error('Connected artifact transfer interrupted');
+   owner.transfer(token);
+   transferred=true;
+   return artifact;
+  }).finally(()=>{transferPending=null;});
+  return transferPending;
  }
  function dispose(){
   if(disposal)return disposal;
   disposed=true;
   disposal=Promise.resolve().then(async()=>{
    if(active&&!settled){controller.abort();await active;}
+   await transferPending?.catch(()=>{});
    await owner.dispose();
   }).finally(()=>{disposal=null;});
   return disposal;
  }
  function cancel(){controller.abort();return dispose();}
- return Object.freeze({run,cancel,dispose,stats:()=>Object.freeze({started,settled,disposed,...owner.stats()})});
+ return Object.freeze({run,transferArtifact,cancel,dispose,stats:()=>Object.freeze({started,settled,disposed,...owner.stats()})});
 }
 module.exports={createConnectedExtendedExport};
