@@ -1,5 +1,6 @@
 /** D8-D3-C1: isolated extended MP4/MOV sink. No production registration. */
 const fs=require('node:fs/promises');
+const {createExtendedArtifact,disposeExtendedArtifact}=require('./extended-export-artifact.cjs');
 const os=require('node:os');
 const path=require('node:path');
 const {spawn}=require('node:child_process');
@@ -27,6 +28,7 @@ async function createExtendedFfmpegSink({resourcesPath,geometry,format,audio,sig
  const directory=await fs.mkdtemp(path.join(os.tmpdir(),'rfdr-extended-'));
  const output=path.join(directory,'export.'+format);
  let child,lifecycle,completion,failure,count=0,busy=false,finished=false,closed=false,disposal;
+ let validatedStat,artifact,handedOff=false;
  let monitorTimer,monitorWork,monitorStopped=false,inputEnded=false;
  let idleTimer,elapsedTimer,termination,active,audioDisposed=false;
  let rejectStop;
@@ -89,7 +91,7 @@ async function createExtendedFfmpegSink({resourcesPath,geometry,format,audio,sig
    ensure();
    const finalStat=await fs.lstat(output);
    if(!finalStat.isFile()||validated.bytes!==stat.size||finalStat.size!==stat.size||finalStat.dev!==stat.dev||finalStat.ino!==stat.ino||finalStat.mtimeMs!==stat.mtimeMs||finalStat.ctimeMs!==stat.ctimeMs)throw Error('Encoded file changed during validation');
-   await releaseAudio();ensure();finished=true;signal?.removeEventListener('abort',onAbort);
+   await releaseAudio();ensure();validatedStat=finalStat;finished=true;signal?.removeEventListener('abort',onAbort);
    return Object.freeze({output,bytes:stat.size,format});
   }catch(e){stop(e);throw e;}finally{busy=false;}
  }
@@ -97,6 +99,19 @@ async function createExtendedFfmpegSink({resourcesPath,geometry,format,audio,sig
  function writeFrame(frame){return busy?Promise.reject(new Error('Extended sink busy')):track(()=>writeFrameInner(frame));}
  function finish(){return busy?Promise.reject(new Error('Extended sink busy')):track(finishInner);}
  signal?.addEventListener('abort',onAbort,{once:true});if(signal?.aborted)onAbort();
+ async function transferInner(){
+  signal?.throwIfAborted();
+  if(!finished||closed||failure||handedOff||!validatedStat||!lifecycle?.stats().closed)throw Error('Extended artifact transfer unavailable');
+  busy=true;
+  try{
+   artifact=await createExtendedArtifact({directory,format,validatedStat,signal});
+   signal?.throwIfAborted();
+   if(closed||failure)throw Error('Extended artifact transfer interrupted');
+   handedOff=true;
+   return artifact;
+  }finally{busy=false;}
+ }
+ function transferArtifact(){return busy?Promise.reject(new Error('Extended sink busy')):track(transferInner);}
  function dispose(){
   if(disposal)return disposal;
   closed=true;signal?.removeEventListener('abort',onAbort);stop(new Error('Sink disposed'));
@@ -105,10 +120,10 @@ async function createExtendedFfmpegSink({resourcesPath,geometry,format,audio,sig
    await active?.catch(()=>{});
    await monitorWork;
    await releaseAudio();
-   await fs.rm(directory,{recursive:true,force:true});
+   if(!handedOff){if(artifact)await disposeExtendedArtifact(artifact);else await fs.rm(directory,{recursive:true,force:true});}
   }).catch(e=>{disposal=null;throw e;});
   return disposal;
  }
- return Object.freeze({writeFrame,finish,dispose,stats:()=>Object.freeze({count,finished,closed,processClosed:lifecycle?.stats().closed??true})});
+ return Object.freeze({writeFrame,finish,transferArtifact,dispose,stats:()=>Object.freeze({count,finished,closed,processClosed:lifecycle?.stats().closed??true})});
 }
 module.exports={createExtendedFfmpegSink};
