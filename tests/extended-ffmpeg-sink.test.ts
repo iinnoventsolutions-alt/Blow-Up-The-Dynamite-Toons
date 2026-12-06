@@ -6,6 +6,7 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);
+const {fixture:containerFixture}=require('./fixtures/extended-container-fixture.cjs');
 const {createExtendedFfmpegSink}=require('../desktop/extended-ffmpeg-sink.cjs');
 const {planExtendedExport}=require('../desktop/extended-export-capacity.cjs');
 const geometry={width:2,height:2,fps:24,frameCount:2};
@@ -20,20 +21,20 @@ test('D3-C1 streamed MP4/MOV sink with staged stereo and silent output',async()=
   let sink:any,output:string|undefined;
   try{
    sink=await createExtendedFfmpegSink({geometry,format,audio,selectEncoder:async()=>({binary:process.execPath}),spawnProcess:(binary:string,args:string[])=>{
-    assert.equal(args.at(-2),format);assert.ok(args.includes('h264_videotoolbox'));
+    assert.equal(args[args.lastIndexOf('-f')+1],format);assert.equal(args[args.indexOf('-fs')+1],String(12*1024**3));assert.ok(args.includes('h264_videotoolbox'));
     assert.equal(args.includes('aac'),hasAudio);
     if(hasAudio){assert.ok(args.includes(audioFile));assert.equal(args[args.indexOf('-ac')+1],'2');}
     output=args.at(-1);
-    return spawn(binary,['-e','const fs=require("node:fs");let n=0;process.stdin.on("data",b=>n+=b.length);process.stdin.on("end",()=>{if(n!==32)process.exit(2);fs.writeFileSync(process.argv[1],Buffer.alloc(64,7));});',output!],{stdio:['pipe','ignore','pipe']});
+    return spawn(binary,['-e','const fs=require("node:fs");let n=0;process.stdin.on("data",b=>n+=b.length);process.stdin.on("end",()=>{if(n!==32)process.exit(2);fs.writeFileSync(process.argv[1],Buffer.from(process.argv[2],"base64"));});',output!,containerFixture(geometry,hasAudio).toString('base64')],{stdio:['pipe','ignore','pipe']});
    }});
    await assert.rejects(sink.finish(),/Incomplete/);
    await assert.rejects(sink.writeFrame({index:1,pixels:new Uint8Array(16)}),/Invalid/);
    await sink.writeFrame({index:0,pixels:new Uint8Array(16)});
    await sink.writeFrame({index:1,pixels:new Uint8Array(16)});
    const result=await sink.finish();
-   assert.equal(result.bytes,64);assert.equal(result.output,output);assert.equal(result.format,format);
+   assert.equal(result.bytes,containerFixture(geometry,hasAudio).length);assert.equal(result.output,output);assert.equal(result.format,format);
    assert.equal(disposed,true);assert.equal(sink.stats().processClosed,true);
-   assert.equal((await fs.stat(result.output)).size,64);
+   assert.equal((await fs.stat(result.output)).size,result.bytes);
   }finally{await sink?.dispose();await audio.dispose();}
   assert.ok(output);await assert.rejects(fs.stat(output!),{code:'ENOENT'});
  }
