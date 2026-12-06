@@ -1,6 +1,6 @@
 /** Validate restricted nonfragmented sample tables; payload decoding is out of scope. */
 const MAX_ENTRIES=1000000;
-function validateSampleMap({stsz,stsc,stco,co64,mediaStart,mediaEnd,signal}){
+function validateSampleMap({stsz,stsc,stco,co64,mediaStart,mediaEnd,signal,onChunk}){
  signal?.throwIfAborted();
  if(!Number.isSafeInteger(mediaStart)||!Number.isSafeInteger(mediaEnd)||mediaStart<0||mediaEnd<=mediaStart||mediaEnd>12*1024**3)throw Error('Invalid media boundaries');
  function header(b,min){if(!Buffer.isBuffer(b)||b.length<min||b.readUInt32BE(0)!==0)throw Error('Invalid sample table');}
@@ -37,6 +37,7 @@ function validateSampleMap({stsz,stsc,stco,co64,mediaStart,mediaEnd,signal}){
   }
   if(!Number.isSafeInteger(bytes)||bytes>mediaEnd-start||start<lastEnd)throw Error('Overlapping or truncated media chunk');
   lastEnd=start+bytes;
+  onChunk?.(start,lastEnd);
  }
  if(sample!==samples)throw Error('Unmapped samples');
  signal?.throwIfAborted();
