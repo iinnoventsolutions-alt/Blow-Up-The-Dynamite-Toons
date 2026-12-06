@@ -3,6 +3,7 @@ const fs=require('node:fs/promises');
 const os=require('node:os');
 const path=require('node:path');
 const {spawn}=require('node:child_process');
+const {validateExtendedContainer}=require('./extended-mp4-mov-combined-validator.cjs');
 const {selectExportEncoder}=require('./isolated-export-encoder-router.cjs');
 const {buildEncodingArgs}=require('./isolated-export-encoding-profile.cjs');
 const {exportCapacity,planExtendedExport,validateExtendedEncodedBytes}=require('./extended-export-capacity.cjs');
@@ -11,7 +12,9 @@ async function createExtendedFfmpegSink({resourcesPath,geometry,format,audio,sig
  if(!Number.isSafeInteger(idleMs)||idleMs<1||idleMs>exportCapacity.ENCODE_IDLE_MS||!Number.isSafeInteger(elapsedMs)||elapsedMs<idleMs||elapsedMs>exportCapacity.MAX_ENCODE_ELAPSED_MS||!Number.isSafeInteger(terminationMs)||terminationMs<1||terminationMs>5000)throw new RangeError('Invalid lifecycle timeout');
  if(!Number.isSafeInteger(monitorMs)||monitorMs<1||monitorMs>1000)throw new RangeError('Invalid monitoring interval');
  if(!['mp4','mov'].includes(format))throw new Error('Extended MP4/MOV only');
+ geometry=Object.freeze({...geometry});
  const {width,height,fps,frameCount}=geometry;
+ const validationAbort=new AbortController();
  const plan=planExtendedExport({...geometry,hasAudio:!!audio?.staged});
  if(!audio||typeof audio.dispose!=='function'||Object.keys(plan).some(k=>audio.plan?.[k]!==plan[k]))throw new Error('Invalid staged audio plan');
  if(audio.staged){
@@ -29,7 +32,7 @@ async function createExtendedFfmpegSink({resourcesPath,geometry,format,audio,sig
  let rejectStop;
  const stopped=new Promise((_,reject)=>{rejectStop=reject;});stopped.catch(()=>{});
  function clearTimers(){clearTimeout(idleTimer);clearTimeout(elapsedTimer);clearTimeout(monitorTimer);monitorStopped=true;}
- function stop(error){failure??=error;clearTimers();rejectStop(failure);if(lifecycle&&!termination){termination=lifecycle.terminate();termination.catch(()=>{});} }
+ function stop(error){failure??=error;validationAbort.abort(failure);clearTimers();rejectStop(failure);if(lifecycle&&!termination){termination=lifecycle.terminate();termination.catch(()=>{});} }
  const onAbort=()=>stop(signal.reason??new Error('Export aborted'));
  function resetIdle(){clearTimeout(idleTimer);idleTimer=setTimeout(()=>stop(new Error('Encoder inactivity timeout')),idleMs);}
  async function releaseAudio(){if(!audioDisposed){await audio.dispose();audioDisposed=true;}}
@@ -45,11 +48,12 @@ async function createExtendedFfmpegSink({resourcesPath,geometry,format,audio,sig
  function scheduleMonitor(){
   if(monitorStopped)return;
   monitorTimer=setTimeout(()=>{
-   monitorWork=checkCapacity().catch(e=>{if(!monitorStopped)stop(e);}).finally(()=>{monitorWork=null;scheduleMonitor();});
+   monitorWork=checkCapacity().catch(e=>{if(!failure)stop(e);}).finally(()=>{monitorWork=null;scheduleMonitor();});
   },monitorMs);
  }
  function launch(){
-  const args=buildEncodingArgs({format,width,height,fps,hasAudio:!!audio.staged,audioChannels:2,audioFile:audio.staged?.audioFile,output});
+  const profile=buildEncodingArgs({format,width,height,fps,hasAudio:!!audio.staged,audioChannels:2,audioFile:audio.staged?.audioFile,output});
+  const args=Object.freeze([...profile.slice(0,-1),'-fs',String(exportCapacity.MAX_ENCODED_BYTES),profile.at(-1)]);
   child=spawnProcess(binary,args,{shell:false,stdio:['pipe','ignore','pipe'],windowsHide:true});
   lifecycle=createExtendedExportProcessLifecycle(child,{timeoutMs:terminationMs});
   resetIdle();elapsedTimer=setTimeout(()=>stop(new Error('Encoder elapsed timeout')),elapsedMs);
@@ -71,7 +75,7 @@ async function createExtendedFfmpegSink({resourcesPath,geometry,format,audio,sig
    const bytes=Buffer.from(frame.pixels.buffer,frame.pixels.byteOffset,frame.pixels.byteLength);
    await Promise.race([stopped,new Promise((resolve,reject)=>child.stdin.write(bytes,e=>e?reject(e):resolve()))]);
    ensure();count++;resetIdle();
-  }catch(e){failure??=e;throw e;}finally{busy=false;}
+  }catch(e){stop(e);throw e;}finally{busy=false;}
  }
  async function finishInner(){
   ensure();if(busy||count!==frameCount)throw new Error('Incomplete extended video');
@@ -81,9 +85,13 @@ async function createExtendedFfmpegSink({resourcesPath,geometry,format,audio,sig
    await monitorWork;await checkCapacity();ensure();
    const stat=await fs.lstat(output);if(!stat.isFile())throw new Error('Invalid encoded file');
    validateExtendedEncodedBytes(stat.size);
+   const validated=await validateExtendedContainer(output,{geometry,hasAudio:!!audio.staged,signal:validationAbort.signal});
+   ensure();
+   const finalStat=await fs.lstat(output);
+   if(!finalStat.isFile()||validated.bytes!==stat.size||finalStat.size!==stat.size||finalStat.dev!==stat.dev||finalStat.ino!==stat.ino||finalStat.mtimeMs!==stat.mtimeMs||finalStat.ctimeMs!==stat.ctimeMs)throw Error('Encoded file changed during validation');
    await releaseAudio();ensure();finished=true;signal?.removeEventListener('abort',onAbort);
    return Object.freeze({output,bytes:stat.size,format});
-  }catch(e){failure??=e;throw e;}finally{busy=false;}
+  }catch(e){stop(e);throw e;}finally{busy=false;}
  }
  function track(work){const p=work();if(busy){active=p;p.finally(()=>{if(active===p)active=null;}).catch(()=>{});}return p;}
  function writeFrame(frame){return busy?Promise.reject(new Error('Extended sink busy')):track(()=>writeFrameInner(frame));}
