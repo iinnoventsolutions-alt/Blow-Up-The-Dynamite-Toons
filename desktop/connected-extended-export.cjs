@@ -67,10 +67,19 @@ function createConnectedExtendedExport({ipc,geometry,format,resourcesPath,signal
   if(disposal)return disposal;
   disposed=true;
   disposal=Promise.resolve().then(async()=>{
-   // run() owns the operation error; disposal must still retry owned resources.
-   if(active&&!settled){controller.abort();await active.catch(()=>{});}
+   // Preserve the active operation rejection while still retrying cleanup.
+   let operationFailed=false,operationError;
+   if(active&&!settled){
+    controller.abort();
+    try{await active;}catch(error){operationFailed=true;operationError=error;}
+   }
    await transferPending?.catch(()=>{});
-   await owner.dispose();
+   try{await owner.dispose();}
+   catch(cleanup){
+    if(operationFailed)throw new AggregateError([operationError,cleanup],'Extended export disposal failed',{cause:operationError});
+    throw cleanup;
+   }
+   if(operationFailed)throw operationError;
   }).finally(()=>{disposal=null;});
   return disposal;
  }
