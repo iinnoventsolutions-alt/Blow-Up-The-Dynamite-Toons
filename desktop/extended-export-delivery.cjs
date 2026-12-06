@@ -103,7 +103,8 @@ async function stageExtendedDelivery({artifact,format,destination,signal}={},sta
   await verifyExtendedDestination(plan,{signal,remainingBytes:0,checkSpace:true},statfs);
   finalStat=await fs.lstat(file);
   if(!finalStat.isFile()||!same(before,finalStat)||finalStat.size!==before.size||finalStat.mtimeMs!==before.mtimeMs||finalStat.ctimeMs!==before.ctimeMs)throw Error('Staged delivery changed');
-  if(!same(root,await fs.lstat(directory)))throw Error('Delivery workspace replaced');
+  const currentRoot=await fs.lstat(directory);
+  if(!currentRoot.isDirectory()||!same(root,currentRoot))throw Error('Delivery workspace replaced');
   signal?.throwIfAborted();
  }catch(e){failed=true;failure=e;}
  const cleanup=await closeResources();
@@ -131,6 +132,11 @@ function publishStagedDelivery(staged,{signal}={},statfs=fs.statfs){
   if(!root.isDirectory()||!same(root,r.root))throw Error('Delivery workspace replaced');
   const stat=await fs.lstat(r.file);
   if(!stat.isFile()||!same(stat,r.stat)||stat.size!==r.stat.size||stat.mtimeMs!==r.stat.mtimeMs||stat.ctimeMs!==r.stat.ctimeMs)throw Error('Staged delivery changed');
+  await verifyExtendedDestination(r.plan,{signal});
+  // Recheck source identity after the final destination verification.
+  const finalRoot=await fs.lstat(r.directory),finalFile=await fs.lstat(r.file);
+  if(!finalRoot.isDirectory()||!same(finalRoot,r.root))throw Error('Delivery workspace replaced');
+  if(!finalFile.isFile()||!same(finalFile,r.stat)||finalFile.size!==r.stat.size||finalFile.mtimeMs!==r.stat.mtimeMs||finalFile.ctimeMs!==r.stat.ctimeMs)throw Error('Staged delivery changed');
   signal?.throwIfAborted();
   await fs.link(r.file,r.plan.destination);
   r.published=true;
