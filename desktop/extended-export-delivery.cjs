@@ -1,4 +1,4 @@
-/** Isolated bounded delivery staging. Publication is deliberately separate. */
+/** Isolated bounded delivery staging. Exclusive publication; no production registration. */
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const {constants}=require('node:fs');
@@ -75,15 +75,39 @@ async function stageExtendedDelivery({artifact,format,destination,signal}={},sta
   throw failure;
  }
  const staged=Object.freeze({format,size:lease.size,sha256:digest});
- records.set(staged,{plan,directory,root,file,stat:finalStat,pending:null,disposed:false});
+ records.set(staged,{plan,directory,root,file,stat:finalStat,pending:null,disposed:false,publishing:null,published:false,disposing:false});
  return staged;
+}
+// link() is the commitment point: never remove the final destination on cleanup.
+function publishStagedDelivery(staged,{signal}={},statfs=fs.statfs){
+ const r=records.get(staged);
+ if(!r)return Promise.reject(new TypeError('Invalid staged delivery'));
+ if(r.disposed||r.disposing||r.publishing||r.published)return Promise.reject(Error('Staged delivery publication unavailable'));
+ r.publishing=Promise.resolve().then(async()=>{
+  await verifyExtendedDestination(r.plan,{signal,remainingBytes:0,checkSpace:true},statfs);
+  const root=await fs.lstat(r.directory);
+  if(!root.isDirectory()||!same(root,r.root))throw Error('Delivery workspace replaced');
+  const stat=await fs.lstat(r.file);
+  if(!stat.isFile()||!same(stat,r.stat)||stat.size!==r.stat.size||stat.mtimeMs!==r.stat.mtimeMs||stat.ctimeMs!==r.stat.ctimeMs)throw Error('Staged delivery changed');
+  signal?.throwIfAborted();
+  await fs.link(r.file,r.plan.destination);
+  r.published=true;
+  // Once committed, cancellation cannot turn success into failure.
+  let cleanupPending=false;
+  try{await removeWorkspace(r.directory,r.root);r.disposed=true;}
+  catch{cleanupPending=true;}
+  return Object.freeze({destination:r.plan.destination,format:staged.format,size:staged.size,sha256:staged.sha256,published:true,cleanupPending});
+ }).finally(()=>{r.publishing=null;});
+ return r.publishing;
 }
 function disposeStagedDelivery(staged){
  const r=records.get(staged);
  if(!r)throw new TypeError('Invalid staged delivery');
+ if(r.publishing)return Promise.reject(Error('Staged delivery publication active'));
  if(r.pending)return r.pending;
  if(r.disposed)return Promise.resolve();
+ r.disposing=true;
  r.pending=removeWorkspace(r.directory,r.root).then(()=>{r.disposed=true;}).finally(()=>{r.pending=null;});
  return r.pending;
 }
-module.exports={stageExtendedDelivery,disposeStagedDelivery};
+module.exports={stageExtendedDelivery,publishStagedDelivery,disposeStagedDelivery};
