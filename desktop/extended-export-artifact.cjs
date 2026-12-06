@@ -1,6 +1,7 @@
 /** Main-process-only extended MP4/MOV artifact ownership. No IPC registration. */
 const fs=require('node:fs/promises');
 const path=require('node:path');
+const {constants}=require('node:fs');
 const {validateExtendedEncodedBytes}=require('./extended-export-capacity.cjs');
 const records=new WeakMap();
 function same(a,b){return a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.mtimeMs===b.mtimeMs&&a.ctimeMs===b.ctimeMs;}
@@ -15,7 +16,7 @@ async function createExtendedArtifact({directory,format,validatedStat,signal}){
  if(!stat.isFile()||!same(stat,validatedStat))throw Error('Validated artifact changed');
  signal?.throwIfAborted();
  const artifact=Object.freeze({format,size:stat.size});
- records.set(artifact,{directory,file,root,stat,state:'owned',pending:null});
+ records.set(artifact,{directory,file,root,stat,state:'owned',pending:null,lease:null});
  return artifact;
 }
 function recordFor(artifact){const r=records.get(artifact);if(!r)throw new TypeError('Invalid extended artifact');return r;}
@@ -28,8 +29,50 @@ async function inspectExtendedArtifact(artifact,format,{signal}={}){
  if(r.state!=='owned'||!root.isDirectory()||root.dev!==r.root.dev||root.ino!==r.root.ino||!stat.isFile()||!same(stat,r.stat))throw Error('Extended artifact changed');
  return r.file;
 }
+// The lease owns a verified open descriptor, never a caller-supplied path.
+async function acquireExtendedArtifactLease(artifact,format,{signal}={}){
+ const r=recordFor(artifact);
+ signal?.throwIfAborted();
+ if(r.state!=='owned'||r.lease||artifact.format!==format)throw Error('Extended artifact lease unavailable');
+ const token={};r.lease=token;
+ let handle,releasePending,released=false;
+ async function release(){
+  if(released)return;
+  if(!releasePending)releasePending=Promise.resolve().then(async()=>{
+   if(handle)await handle.close();
+   released=true;
+   if(r.lease===token)r.lease=null;
+  }).finally(()=>{releasePending=null;});
+  return releasePending;
+ }
+ async function verify(){
+  signal?.throwIfAborted();
+  if(released||releasePending||r.lease!==token)throw Error('Extended artifact lease unavailable');
+  await inspectExtendedArtifact(artifact,format,{signal});
+  const stat=await handle.stat();
+  signal?.throwIfAborted();
+  if(released||releasePending||r.lease!==token||!stat.isFile()||!same(stat,r.stat))throw Error('Extended artifact changed');
+ }
+ try{
+  const file=await inspectExtendedArtifact(artifact,format,{signal});
+  handle=await fs.open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  await verify();
+  return Object.freeze({format,size:artifact.size,async read(buffer,offset,length,position){
+   signal?.throwIfAborted();
+   if(released||releasePending||r.lease!==token)throw Error('Extended artifact lease unavailable');
+   if(!Buffer.isBuffer(buffer)||![offset,length,position].every(Number.isSafeInteger)||offset<0||length<1||length>4*1024**2||offset+length>buffer.length||position<0||position+length>artifact.size)throw new RangeError('Invalid artifact read');
+   const result=await handle.read(buffer,offset,length,position);
+   signal?.throwIfAborted();
+   return result.bytesRead;
+  },verify,release});
+ }catch(error){
+  try{await release();}catch(cleanup){throw new AggregateError([error,cleanup],'Artifact lease acquisition cleanup failed',{cause:error});}
+  throw error;
+ }
+}
 function disposeExtendedArtifact(artifact){
  const r=recordFor(artifact);
+ if(r.lease)return Promise.reject(new Error('Extended artifact delivery lease active'));
  if(r.pending)return r.pending;
  if(r.state==='disposed')return Promise.resolve();
  r.state='disposing';
@@ -44,4 +87,4 @@ function disposeExtendedArtifact(artifact){
  }).finally(()=>{r.pending=null;});
  return r.pending;
 }
-module.exports={createExtendedArtifact,inspectExtendedArtifact,disposeExtendedArtifact};
+module.exports={createExtendedArtifact,inspectExtendedArtifact,acquireExtendedArtifactLease,disposeExtendedArtifact};
