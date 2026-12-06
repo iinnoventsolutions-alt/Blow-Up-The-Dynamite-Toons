@@ -39,7 +39,21 @@ function parseTrackMetadata(moov,{signal}={}){
    properties={width:entry.readUInt16BE(24),height:entry.readUInt16BE(26)};
    if(!properties.width||!properties.height)throw Error('Invalid dimensions');
   }else{
-   need(entry,28);if(codec!=='mp4a'||entry.readUInt16BE(8)!==0)throw Error('Unsupported audio entry');
+   need(entry,28);const version=entry.readUInt16BE(8);
+   if(codec!=='mp4a'||(version!==0&&version!==1))throw Error('Unsupported audio entry');
+   // QuickTime AAC v1 layout observed in the restricted FFmpeg 7.1.5 MOV output.
+   if(version===1){
+    need(entry,44);
+    if(entry.readUInt16BE(6)!==1||entry.readUInt16BE(16)!==2||entry.readUInt16BE(18)!==16||
+       entry.readInt16BE(20)!==-2||entry.readUInt32BE(24)!==48000*65536||
+       entry.readUInt32BE(28)!==1024||entry.readUInt32BE(32)!==0||
+       entry.readUInt32BE(36)!==0||entry.readUInt32BE(40)!==2)throw Error('Unsupported QuickTime AAC fields');
+    const extensions=children(entry.subarray(44));
+    const wave=one(extensions,'wave'),chan=one(extensions,'chan');
+    need(wave,8);need(chan,16);
+    // Validate extension boundaries, not the AAC decoder configuration itself.
+    children(wave);
+   }
    properties={channels:entry.readUInt16BE(16),sampleRate:entry.readUInt32BE(24)/65536};
   }
   const sizes=one(table,'stsz');need(sizes,12);
