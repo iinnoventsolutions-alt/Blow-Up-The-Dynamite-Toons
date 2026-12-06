@@ -46,6 +46,8 @@ async function verifyExtendedDestination(plan,{signal,remainingBytes,checkSpace=
  if(checkSpace){
   if(!Number.isSafeInteger(remainingBytes)||remainingBytes<0||remainingBytes>plan.size)throw new RangeError('Invalid remaining delivery bytes');
   await capacity(plan.directory,remainingBytes+plan.reserveBytes,signal,statfs);
+  // Capacity is asynchronous; recheck identity and absence after it returns.
+  await verifyExtendedDestination(plan,{signal});
  }
  signal?.throwIfAborted();
 }
