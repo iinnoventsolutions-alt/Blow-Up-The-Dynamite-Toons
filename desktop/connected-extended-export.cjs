@@ -67,7 +67,8 @@ function createConnectedExtendedExport({ipc,geometry,format,resourcesPath,signal
   if(disposal)return disposal;
   disposed=true;
   disposal=Promise.resolve().then(async()=>{
-   if(active&&!settled){controller.abort();await active;}
+   // run() owns the operation error; disposal must still retry owned resources.
+   if(active&&!settled){controller.abort();await active.catch(()=>{});}
    await transferPending?.catch(()=>{});
    await owner.dispose();
   }).finally(()=>{disposal=null;});
