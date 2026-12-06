@@ -154,3 +154,16 @@ test('D3-D3 A08 cancellation while artifact filesystem inspection is pending',()
  }finally{release();fs.lstat=original;await session.dispose();}
  assert.equal(session.stats().owned,0);assert.deepEqual(await fs.readdir(dir),[]);
 }));
+
+test('D5-B1.5 A01 active cancellation and cleanup failure retain ownership for retry',()=>sandboxTest(async(dir:string)=>{
+ const child:any=new EventEmitter();child.stdin=new EventEmitter();child.stderr=new EventEmitter();child.exitCode=null;child.signalCode=null;child.stdin.write=(_b:any,cb:any)=>cb();child.stdin.end=()=>{};child.kill=()=>true;
+ let entered!:()=>void;const ready=new Promise<void>(r=>entered=r);
+ const {session}=fixture({silent:true,renderFrame:async(index:number)=>{if(index===1){entered();return new Promise(()=>{});}return {index,pixels:new Uint8Array(16)};},sinkOptions:{terminationMs:30,spawnProcess:()=>child}});
+ try{
+  const run=session.run();const rejected=assert.rejects(run,(e:any)=>e instanceof AggregateError&&e.cause?.name==='AbortError');
+  await ready;
+  await assert.rejects(session.cancel(),(e:any)=>e instanceof AggregateError&&e.message==='Extended export disposal failed'&&e.errors.length===2&&e.cause?.cause?.name==='AbortError');
+  await rejected;assert.equal(session.stats().owned,1);
+ }finally{child.emit('close',null);await session.dispose();}
+ assert.equal(session.stats().owned,0);assert.deepEqual(await fs.readdir(dir),[]);
+}));
