@@ -35,23 +35,25 @@ async function acquireExtendedArtifactLease(artifact,format,{signal}={}){
  signal?.throwIfAborted();
  if(r.state!=='owned'||r.lease||artifact.format!==format)throw Error('Extended artifact lease unavailable');
  const token={};r.lease=token;
- let handle,releasePending,released=false;
+ let handle,releasePending,released=false,closing=false;
  async function release(){
   if(released)return;
+  closing=true;
   if(!releasePending)releasePending=Promise.resolve().then(async()=>{
-   if(handle)await handle.close();
+   if(handle&&handle.fd!==-1)await handle.close();
    released=true;
    if(r.lease===token)r.lease=null;
   }).finally(()=>{releasePending=null;});
   return releasePending;
  }
+ token.recover=()=>closing?release():Promise.reject(Error('Extended artifact delivery lease active'));
  async function verify(){
   signal?.throwIfAborted();
-  if(released||releasePending||r.lease!==token)throw Error('Extended artifact lease unavailable');
+  if(released||closing||r.lease!==token)throw Error('Extended artifact lease unavailable');
   await inspectExtendedArtifact(artifact,format,{signal});
   const stat=await handle.stat();
   signal?.throwIfAborted();
-  if(released||releasePending||r.lease!==token||!stat.isFile()||!same(stat,r.stat))throw Error('Extended artifact changed');
+  if(released||closing||r.lease!==token||!stat.isFile()||!same(stat,r.stat))throw Error('Extended artifact changed');
  }
  try{
   const file=await inspectExtendedArtifact(artifact,format,{signal});
@@ -59,7 +61,7 @@ async function acquireExtendedArtifactLease(artifact,format,{signal}={}){
   await verify();
   return Object.freeze({format,size:artifact.size,async read(buffer,offset,length,position){
    signal?.throwIfAborted();
-   if(released||releasePending||r.lease!==token)throw Error('Extended artifact lease unavailable');
+   if(released||closing||r.lease!==token)throw Error('Extended artifact lease unavailable');
    if(!Buffer.isBuffer(buffer)||![offset,length,position].every(Number.isSafeInteger)||offset<0||length<1||length>4*1024**2||offset+length>buffer.length||position<0||position+length>artifact.size)throw new RangeError('Invalid artifact read');
    const result=await handle.read(buffer,offset,length,position);
    signal?.throwIfAborted();
@@ -69,6 +71,11 @@ async function acquireExtendedArtifactLease(artifact,format,{signal}={}){
   try{await release();}catch(cleanup){throw new AggregateError([error,cleanup],'Artifact lease acquisition cleanup failed',{cause:error});}
   throw error;
  }
+}
+// Recovery is permitted only after release has begun, never for a live lease.
+function recoverExtendedArtifactLease(artifact){
+ const r=recordFor(artifact);
+ return r.lease?r.lease.recover():Promise.resolve();
 }
 function disposeExtendedArtifact(artifact){
  const r=recordFor(artifact);
@@ -87,4 +94,4 @@ function disposeExtendedArtifact(artifact){
  }).finally(()=>{r.pending=null;});
  return r.pending;
 }
-module.exports={createExtendedArtifact,inspectExtendedArtifact,acquireExtendedArtifactLease,disposeExtendedArtifact};
+module.exports={createExtendedArtifact,inspectExtendedArtifact,acquireExtendedArtifactLease,recoverExtendedArtifactLease,disposeExtendedArtifact};
