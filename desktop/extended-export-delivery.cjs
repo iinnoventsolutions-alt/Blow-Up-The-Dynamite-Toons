@@ -3,10 +3,11 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const {constants}=require('node:fs');
 const {createHash}=require('node:crypto');
-const {acquireExtendedArtifactLease}=require('./extended-export-artifact.cjs');
+const {acquireExtendedArtifactLease,recoverExtendedArtifactLease}=require('./extended-export-artifact.cjs');
 const {preflightExtendedDestination,verifyExtendedDestination}=require('./extended-export-destination.cjs');
 const CHUNK=4*1024**2;
 const records=new WeakMap();
+const stagingAttempts=new WeakMap();
 function same(a,b){return a.dev===b.dev&&a.ino===b.ino;}
 async function removeWorkspace(directory,root){
  const current=await fs.lstat(directory).catch(e=>{if(e.code==='ENOENT')return null;throw e;});
@@ -14,11 +15,51 @@ async function removeWorkspace(directory,root){
  if(!current.isDirectory()||!same(root,current))throw Error('Delivery workspace replaced');
  await fs.rm(directory,{recursive:true,force:true});
 }
+// Keep failed attempts reachable by the source artifact until cleanup succeeds.
+function recoverFailedExtendedDelivery(artifact){
+ const a=stagingAttempts.get(artifact);
+ if(!a)return Promise.resolve();
+ if(a.active)return Promise.reject(Error('Delivery staging active'));
+ if(a.pending)return a.pending;
+ a.pending=Promise.resolve().then(async()=>{
+  await a.cleanup();
+  stagingAttempts.delete(artifact);
+ }).finally(()=>{a.pending=null;});
+ return a.pending;
+}
 async function stageExtendedDelivery({artifact,format,destination,signal}={},statfs=fs.statfs){
- const lease=await acquireExtendedArtifactLease(artifact,format,{signal});
- let directory,root,handle,plan,file,finalStat,digest;
- let failure;
+ if(!artifact||typeof artifact!=='object')throw new TypeError('Invalid extended artifact');
+ if(stagingAttempts.has(artifact))throw Error('Delivery staging or recovery pending');
+ let lease,directory,root,handle,plan,file,finalStat,digest;
+ let failure,failed=false,sourcePending=false;
+ async function closeResources(){
+  const errors=[];
+  if(handle)try{if(handle.fd!==-1)await handle.close();handle=null;}catch(e){errors.push(e);}
+  if(sourcePending)try{
+   if(lease)await lease.release();else await recoverExtendedArtifactLease(artifact);
+   sourcePending=false;
+  }catch(e){errors.push(e);}
+  return errors;
+ }
+ async function removePartial(){
+  if(!directory)return;
+  if(!root)throw Error('Delivery workspace identity unavailable; refusing removal');
+  await removeWorkspace(directory,root);
+  directory=null;
+ }
+ const attempt={active:true,pending:null,async cleanup(){
+  const errors=await closeResources();
+  if(!handle)try{await removePartial();}catch(e){errors.push(e);}
+  if(errors.length)throw new AggregateError(errors,'Delivery staging recovery incomplete');
+ }};
+ stagingAttempts.set(artifact,attempt);
  try{
+  try{lease=await acquireExtendedArtifactLease(artifact,format,{signal});sourcePending=true;}
+  catch(error){
+   // Only acquisition's own cleanup failure can leave a recoverable lease.
+   if(error instanceof AggregateError&&error.message==='Artifact lease acquisition cleanup failed')sourcePending=true;
+   throw error;
+  }
   plan=await preflightExtendedDestination({destination,format,size:lease.size,signal},statfs);
   await verifyExtendedDestination(plan,{signal});
   directory=await fs.mkdtemp(path.join(plan.directory,'.rfdr-delivery-'));
@@ -64,16 +105,17 @@ async function stageExtendedDelivery({artifact,format,destination,signal}={},sta
   if(!finalStat.isFile()||!same(before,finalStat)||finalStat.size!==before.size||finalStat.mtimeMs!==before.mtimeMs||finalStat.ctimeMs!==before.ctimeMs)throw Error('Staged delivery changed');
   if(!same(root,await fs.lstat(directory)))throw Error('Delivery workspace replaced');
   signal?.throwIfAborted();
- }catch(e){failure=e;}
- const cleanup=[];
- if(handle)try{await handle.close();}catch(e){cleanup.push(e);}
- try{await lease.release();}catch(e){cleanup.push(e);}
- if(failure||cleanup.length||signal?.aborted){
-  failure??=signal?.reason??Error('Delivery staging cleanup failed');
-  if(directory&&root)try{await removeWorkspace(directory,root);}catch(e){cleanup.push(e);}
+ }catch(e){failed=true;failure=e;}
+ const cleanup=await closeResources();
+ if(failed||cleanup.length||signal?.aborted){
+  if(!failed)failure=signal?.reason??Error('Delivery staging cleanup failed');
+  if(!handle)try{await removePartial();}catch(e){cleanup.push(e);}
+  attempt.active=false;
+  if(!handle&&!sourcePending&&!directory)stagingAttempts.delete(artifact);
   if(cleanup.length)throw new AggregateError([failure,...cleanup],'Delivery staging failed',{cause:failure});
   throw failure;
  }
+ stagingAttempts.delete(artifact);
  const staged=Object.freeze({format,size:lease.size,sha256:digest});
  records.set(staged,{plan,directory,root,file,stat:finalStat,pending:null,disposed:false,publishing:null,published:false,disposing:false});
  return staged;
@@ -110,4 +152,4 @@ function disposeStagedDelivery(staged){
  r.pending=removeWorkspace(r.directory,r.root).then(()=>{r.disposed=true;}).finally(()=>{r.pending=null;});
  return r.pending;
 }
-module.exports={stageExtendedDelivery,publishStagedDelivery,disposeStagedDelivery};
+module.exports={stageExtendedDelivery,publishStagedDelivery,disposeStagedDelivery,recoverFailedExtendedDelivery};
