@@ -13,40 +13,46 @@ function createConnectedExtendedDelivery({destination,deliveryStatfs,signal,...o
  const owner=createExtendedExportResourceOwner();
  owner.register('connected export session',()=>session.dispose());
  let active,disposal,started=false,settled=false,disposed=false,published=false;
+ let phase='idle';
  function run(){
   if(started||disposed)throw Error('Connected delivery unavailable');
-  started=true;
+  started=true;phase='encoding';
   active=Promise.resolve().then(async()=>{
    lifetime.throwIfAborted();
    await session.run();
+   phase='transferring';
    const artifact=await session.transferArtifact();
    // Register immediately, before any cancellation check or asynchronous work.
    owner.register('validated artifact',()=>disposeExtendedArtifact(artifact));
    const recovery=owner.register('failed delivery staging',()=>recoverFailedExtendedDelivery(artifact));
    lifetime.throwIfAborted();
+   phase='staging';
    const staged=await stageExtendedDelivery({artifact,format,destination,signal:lifetime},deliveryStatfs);
    owner.register('staged delivery',()=>disposeStagedDelivery(staged));
    owner.transfer(recovery);
    lifetime.throwIfAborted();
+   // The lower layer arbitrates cancellation against the exclusive link.
+   phase='publishing';
    const result=await publishStagedDelivery(staged,{signal:lifetime},deliveryStatfs);
-   published=true;
+   published=true;phase='cleanup';
    // Publication has committed. Cleanup errors must not misreport it as failed.
-   let cleanupPending=false;
-   try{await owner.dispose();}catch{cleanupPending=true;}
-   return Object.freeze({...result,cleanupPending});
+   try{await owner.dispose();}catch{/* Retain failed resources for explicit retry. */}
+   return Object.freeze({...result,cleanupPending:owner.stats().owned!==0});
   }).catch(error=>{
+   phase='cleanup';
    controller.abort(error);
    return owner.fail(error);
-  }).finally(()=>{settled=true;});
+  }).finally(()=>{settled=true;phase=published?'published':'failed';});
   return active;
  }
  function dispose(){
   if(disposal)return disposal;
   disposed=true;
+  // Request cancellation synchronously, but never dispose resources during handoff.
+  if(!settled&&!published)controller.abort();
   disposal=Promise.resolve().then(async()=>{
    let operationFailed=false,operationError;
    if(active&&!settled){
-    if(!published)controller.abort();
     try{await active;}catch(error){operationFailed=true;operationError=error;}
    }
    try{await owner.dispose();}
@@ -55,10 +61,10 @@ function createConnectedExtendedDelivery({destination,deliveryStatfs,signal,...o
     throw cleanup;
    }
    if(operationFailed)throw operationError;
-  }).finally(()=>{disposal=null;});
+  }).finally(()=>{if(!started)phase='disposed';disposal=null;});
   return disposal;
  }
- function cancel(){if(!published)controller.abort();return dispose();}
- return Object.freeze({run,dispose,cancel,stats:()=>Object.freeze({started,settled,disposed,published,...owner.stats()})});
+ function cancel(){return dispose();}
+ return Object.freeze({run,dispose,cancel,stats:()=>{const resources=owner.stats();return Object.freeze({started,settled,disposed,published,phase,cleanupPending:resources.sealed&&resources.owned!==0,...resources});}});
 }
 module.exports={createConnectedExtendedDelivery};
