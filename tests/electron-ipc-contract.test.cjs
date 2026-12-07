@@ -12,6 +12,7 @@ test('SA-2 preload exposes only fixed, named IPC channels', () => {
   const expected = [
     'isolated-export:start', 'isolated-export:progress', 'isolated-export:cancel',
     'isolated-export:browser-reply',
+    'guarded-export:renderer-reply',
     'export:pdf', 'project:save', 'project:open', 'project:recent', 'project:clear-recent',
     'project:open-recent', 'project:new', 'project:recovery',
     'project:recover', 'project:discard-recovery', 'project:snapshot',
@@ -20,6 +21,9 @@ test('SA-2 preload exposes only fixed, named IPC channels', () => {
   ];
   assert.deepEqual([...channels].sort(), [...expected].sort());
   assert.equal(new Set(channels).size, channels.length);
+  // Guarded inbound requests use one fixed subscription and matching removal.
+  assert.match(source, /ipcRenderer\.on\('guarded-export:renderer-request', listener\)/);
+  assert.match(source, /ipcRenderer\.removeListener\('guarded-export:renderer-request', listener\)/);
   assert.doesNotMatch(source, /ipcRenderer\.(?:invoke|send)\(\s*[a-zA-Z_$]/);
   assert.doesNotMatch(source, /exposeInMainWorld\([^,]+,\s*ipcRenderer/);
 });
