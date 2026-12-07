@@ -4,6 +4,8 @@ declare global {
   interface Window {
     desktop?: {
       guardedExport?: {
+        prepare(text:string,request:{projectId:string;width:number;height:number;fps:number;outputName:string;format:'mp4'|'mov'}):Promise<{id:string}|null>;
+        cancelPreparation(id:string):Promise<void>;
         onRequest(callback:(request:unknown)=>void):()=>void;
         reply(message:{id:string;revision:string;token:string;kind:string;ok:boolean;data?:unknown}):void;
       };
