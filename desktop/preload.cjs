@@ -31,6 +31,16 @@ contextBridge.exposeInMainWorld('desktop', {
       return () => ipcRenderer.removeListener('isolated-export:complete', listener);
     }
   }),
+  // Fixed channels only; inert until the guarded main adapter is explicitly registered.
+  guardedExport: Object.freeze({
+    onRequest: callback => {
+      if (typeof callback !== 'function') throw new TypeError('Guarded export callback required');
+      const listener = (_event, request) => callback(request);
+      ipcRenderer.on('guarded-export:renderer-request', listener);
+      return () => ipcRenderer.removeListener('guarded-export:renderer-request', listener);
+    },
+    reply: message => ipcRenderer.send('guarded-export:renderer-reply', message)
+  }),
   exportPdf: (data, name, openAfter) => ipcRenderer.invoke('export:pdf', data, name, openAfter),
   save: (text, saveAs) => ipcRenderer.invoke('project:save', text, saveAs),
   open: () => ipcRenderer.invoke('project:open'),
