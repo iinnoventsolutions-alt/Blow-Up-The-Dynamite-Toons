@@ -13,6 +13,7 @@ const { packagedEncoder } = require('./isolated-ffmpeg.cjs');
 const { createExportFormatPolicy } = require('./isolated-export-format-policy.cjs');
 const { createGuardedWindowExport } = require('./guarded-window-export.cjs');
 const { createGuardedPreparation } = require('./guarded-export-preparation.cjs');
+const { registerGuardedPreparationIpc } = require('./guarded-preparation-ipc.cjs');
 const metadata = require('../src/build-info.json');
 const previousDataDirectory = app.getPath('userData');
 // Preserve packaged recovery/preferences across the display-name correction.
@@ -76,18 +77,7 @@ app.whenReady().then(async () => {
   ipcMain.on('project:close-after-save', (event) => { trusted(event); if (!dirty) closeWindow(win); });
   ipcMain.on('project:cancel-close', (event) => { trusted(event); quitRequested = false; });
   let guardedPreparation = null;
-  // Register once for the application; capture the window binding before awaiting initialization.
-  for (const [channel,method] of [['guarded-export:prepare','prepare'],['guarded-export:cancel-preparation','cancel']]) {
-    ipcMain.handle(channel, async (event,...args) => {
-      trusted(event);
-      const binding = guardedPreparation;
-      if (!binding) throw Error('Guarded export unavailable');
-      const preparation = await binding;
-      trusted(event);
-      if (!preparation || binding !== guardedPreparation) throw Error('Guarded export unavailable');
-      return preparation[method](event,...args);
-    });
-  }
+  registerGuardedPreparationIpc({ipcMain,authenticate:trusted,getBinding:()=>guardedPreparation});
   let publishExportCapabilities = () => {};
   ipcMain.on('app:renderer-ready', (event) => { trusted(event); publishExportCapabilities(); if (pendingAction) { const name = pendingAction; pendingAction = null; sendToWindow(win, 'app:action', name); } });
   const action = (name) => () => {
