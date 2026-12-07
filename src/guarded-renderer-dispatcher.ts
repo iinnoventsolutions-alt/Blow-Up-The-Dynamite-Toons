@@ -37,7 +37,7 @@ export function createGuardedRendererDispatcher(createSession:(project:Project,i
    const key=m.kind==='frame'?'index':m.kind==='beginAudio'?'totalFrames':'startFrame';
    const data=m.data as Record<string,number>|null;
    if(!data||Object.keys(data).length!==1||!Number.isSafeInteger(data[key])||data[key]<(key==='totalFrames'?1:0))throw Error('Invalid request');
-   const operation=Promise.resolve().then(()=>m.kind==='frame'?entry.session.frame({...identity,index:data[key]}):m.kind==='beginAudio'?entry.session.beginAudio({...identity,totalFrames:data[key]}):entry.session.readAudio({...identity,startFrame:data[key]}));
+   const operation=Promise.resolve().then<unknown>(()=>m.kind==='frame'?entry.session.frame({...identity,index:data[key]}):m.kind==='beginAudio'?entry.session.beginAudio({...identity,totalFrames:data[key]}):entry.session.readAudio({...identity,startFrame:data[key]}));
    entry.pending=operation;
    try{const result=await operation;if(active===entry&&!entry.closing)send(true,result);}
    finally{entry.pending=null;}
