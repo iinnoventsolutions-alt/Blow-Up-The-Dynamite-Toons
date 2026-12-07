@@ -1,7 +1,7 @@
 /** D8-D3-D6-C2-A: isolated renderer-side snapshot/frame adapter. No IPC registration. */
 import type {Project} from './model.ts';
 import {projectFrames} from './model.ts';
-import {renderIsolatedProjectFrame} from './deterministic-artwork-renderer.ts';
+import type {renderIsolatedProjectFrame} from './deterministic-artwork-renderer.ts';
 import {extendedExportProfile} from './export-capabilities.ts';
 export interface GuardedFrameIdentity {id:string;revision:string}
 export interface GuardedFrameRequest extends GuardedFrameIdentity {index:number}
@@ -12,7 +12,7 @@ export function createGuardedRendererFrames(project:Project,identity:GuardedFram
  if(!profile.eligible||projectFrames(snapshot)!==profile.frames)throw new Error('Ineligible renderer snapshot');
  const controller=new AbortController();
  const signal=options.signal?AbortSignal.any([options.signal,controller.signal]):controller.signal;
- const render=options.render??renderIsolatedProjectFrame;
+ const render:typeof renderIsolatedProjectFrame=options.render??(async(project,index,options)=>{const {renderIsolatedProjectFrame}=await import('./deterministic-artwork-renderer.ts');return renderIsolatedProjectFrame(project,index,options);});
  let next=0,busy=false;
  async function frame(request:GuardedFrameRequest){
   signal.throwIfAborted();
