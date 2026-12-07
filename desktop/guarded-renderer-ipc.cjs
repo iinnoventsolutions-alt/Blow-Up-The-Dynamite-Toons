@@ -22,7 +22,7 @@ function createGuardedRendererIpc({ipcMain,window,pageURL,windowIsUsable,isPacka
   const {id,revision}=identity;
   if(typeof id!=='string'||!id||typeof revision!=='string'||!revision)throw TypeError('Invalid renderer identity');
   signal?.throwIfAborted();
-  let closed=false,closing;
+  let closed=false,closing,opened=false,attempted=false;
   function request(kind,data,lifetime=signal){
    if(disposed||pending||closed)throw Error('Guarded IPC unavailable');
    lifetime?.throwIfAborted();
@@ -40,13 +40,12 @@ function createGuardedRendererIpc({ipcMain,window,pageURL,windowIsUsable,isPacka
    if(closing)return closing;
    settle(Error('Guarded renderer closing'));
    // Cleanup must be acknowledged even after the export signal is aborted.
-   closing=Promise.resolve().then(()=>request('close',null,new AbortController().signal)).then(()=>{closed=true;active=null;}).finally(()=>{closing=null;});
+   closing=Promise.resolve().then(()=>attempted?request('close',null,new AbortController().signal):undefined).then(()=>{closed=true;active=null;}).finally(()=>{closing=null;});
    return closing;
   }
-  const renderer=Object.freeze({frame(r){bound(r);return request('frame',{index:r.index});},beginAudio(r){bound(r);return request('beginAudio',{totalFrames:r.totalFrames});},readAudio(r){bound(r);return request('readAudio',{startFrame:r.startFrame});},close});
+  const renderer=Object.freeze({frame(r){bound(r);return request('frame',{index:r.index});},async beginAudio(r){bound(r);if(!opened){attempted=true;await request('open',snapshot);opened=true;}return request('beginAudio',{totalFrames:r.totalFrames});},readAudio(r){bound(r);return request('readAudio',{startFrame:r.startFrame});},close});
   active=renderer;
-  try{await request('open',snapshot);return renderer;}
-  catch(error){try{await close();}catch(cleanup){throw new AggregateError([error,cleanup],'Guarded renderer setup cleanup failed');}throw error;}
+  return renderer;
  }
  async function dispose(){
   if(disposed)return;
