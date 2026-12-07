@@ -77,6 +77,7 @@ app.whenReady().then(async () => {
   ipcMain.on('project:close-after-save', (event) => { trusted(event); if (!dirty) closeWindow(win); });
   ipcMain.on('project:cancel-close', (event) => { trusted(event); quitRequested = false; });
   let guardedPreparation = null;
+  let guardedCleanup = Promise.resolve();
   registerGuardedPreparationIpc({ipcMain,authenticate:trusted,getBinding:()=>guardedPreparation});
   let publishExportCapabilities = () => {};
   ipcMain.on('app:renderer-ready', (event) => { trusted(event); publishExportCapabilities(); if (pendingAction) { const name = pendingAction; pendingAction = null; sendToWindow(win, 'app:action', name); } });
@@ -112,7 +113,7 @@ app.whenReady().then(async () => {
       ? createIsolatedElectronExportHarness({ipcMain, window: thisWindow, pageURL, windowIsUsable, registry: exportProjects, resourcesPath: process.resourcesPath, dialog, formatPolicy, enabled: true})
       : createIsolatedExportRuntime({ipcMain, window: thisWindow, pageURL, windowIsUsable});
     // Separate opt-in for the new guarded route; no start handler or capability changes yet.
-    const guardedRuntime = createGuardedWindowExport({ipcMain,window:thisWindow,pageURL,windowIsUsable,isPackaged:app.isPackaged,platform:process.platform,developmentOptIn:testExportOptIn && process.env.V1124_ENABLE_MP4_MOV==='1' && process.env.V1124_ENABLE_GUARDED_EXPORT==='1',capabilities:formatPolicy.capabilities,resourcesPath:process.resourcesPath});
+    const guardedRuntime = guardedCleanup.then(() => windowIsUsable(thisWindow) ? createGuardedWindowExport({ipcMain,window:thisWindow,pageURL,windowIsUsable,isPackaged:app.isPackaged,platform:process.platform,developmentOptIn:testExportOptIn && process.env.V1124_ENABLE_MP4_MOV==='1' && process.env.V1124_ENABLE_GUARDED_EXPORT==='1',capabilities:formatPolicy.capabilities,resourcesPath:process.resourcesPath}) : {enabled:false,dispose:async()=>{}});
     const preparationBinding = guardedRuntime.then(runtime => runtime.enabled && windowIsUsable(thisWindow) ? createGuardedPreparation({runtime,dialog,window:thisWindow,authenticate:event=>assertTrustedSender(event,thisWindow,pageURL,windowIsUsable)}) : null);
     guardedPreparation = preparationBinding;
     void preparationBinding.catch(() => {});
@@ -121,7 +122,10 @@ app.whenReady().then(async () => {
       void preparationBinding.then(preparation => preparation?.close()).catch(() => {});
     });
     void guardedRuntime.catch(error => console.error('[Guarded export] Initialization failed:', error?.name ?? 'Error'));
-    thisWindow.on('closed', () => { void guardedRuntime.then(runtime => runtime.dispose()).catch(error => console.error('[Guarded export] Window cleanup failed:', error?.name ?? 'Error')); });
+    thisWindow.on('closed', () => {
+      guardedCleanup = guardedRuntime.then(runtime => runtime.dispose());
+      void guardedCleanup.catch(error => console.error('[Guarded export] Window cleanup failed:', error?.name ?? 'Error'));
+    });
     publishExportCapabilities = () => {
       // Legacy developer control visibility is separate from production runtime readiness.
       if (windowIsUsable(thisWindow)) {
