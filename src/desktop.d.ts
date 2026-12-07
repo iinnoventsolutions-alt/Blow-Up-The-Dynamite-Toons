@@ -3,6 +3,10 @@ type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 declare global {
   interface Window {
     desktop?: {
+      guardedExport?: {
+        onRequest(callback:(request:unknown)=>void):()=>void;
+        reply(message:{id:string;revision:string;token:string;kind:string;ok:boolean;data?:unknown}):void;
+      };
       isolatedExport?: {
         onAvailability(callback:(enabled:boolean)=>void):()=>void;
         onCapabilities(callback:(capabilities:{webm:boolean;mp4:boolean;mov:boolean})=>void):()=>void;
