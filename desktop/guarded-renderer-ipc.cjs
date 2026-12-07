@@ -1,0 +1,58 @@
+/** C4-A: isolated authenticated renderer RPC; explicit registration only. */
+const {randomUUID}=require('node:crypto');
+const {assertTrustedSender}=require('./ipc-security.cjs');
+const REQUEST='guarded-export:renderer-request',REPLY='guarded-export:renderer-reply';
+function createGuardedRendererIpc({ipcMain,window,pageURL,windowIsUsable,isPackaged,platform,developmentOptIn,timeoutMs=30000}={}){
+ if(isPackaged!==false||platform!=='darwin'||developmentOptIn!==true)return Object.freeze({enabled:false,dispose(){}});
+ if(!ipcMain||typeof ipcMain.on!=='function'||typeof ipcMain.removeListener!=='function'||typeof window?.webContents?.send!=='function'||typeof pageURL!=='string'||typeof windowIsUsable!=='function'||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>60000)throw TypeError('Invalid guarded IPC dependencies');
+ let active=null,pending=null,disposed=false;
+ function settle(error,data){
+  const p=pending;if(!p)return;
+  pending=null;clearTimeout(p.timer);p.signal?.removeEventListener('abort',p.abort);
+  if(error)p.reject(error);else p.resolve(data);
+ }
+ function reply(event,message){
+  try{assertTrustedSender(event,window,pageURL,windowIsUsable);}catch{return;}
+  if(!pending||!message||message.token!==pending.token||message.id!==pending.id||message.revision!==pending.revision||message.kind!==pending.kind)return;
+  settle(message.ok===true?null:Error('Guarded renderer operation failed'),message.data);
+ }
+ ipcMain.on(REPLY,reply);
+ async function createRenderer(snapshot,identity,signal){
+  if(disposed||active)throw Error('Guarded renderer unavailable');
+  const {id,revision}=identity;
+  if(typeof id!=='string'||!id||typeof revision!=='string'||!revision)throw TypeError('Invalid renderer identity');
+  signal?.throwIfAborted();
+  let closed=false,closing;
+  function request(kind,data,lifetime=signal){
+   if(disposed||pending||closed)throw Error('Guarded IPC unavailable');
+   lifetime?.throwIfAborted();
+   return new Promise((resolve,reject)=>{
+    const token=randomUUID(),abort=()=>settle(lifetime.reason??Error('Export aborted'));
+    const timer=setTimeout(()=>settle(Error('Guarded IPC timeout')),timeoutMs);
+    pending={token,id,revision,kind,signal:lifetime,abort,timer,resolve,reject};
+    lifetime?.addEventListener('abort',abort,{once:true});
+    try{if(!windowIsUsable(window))throw Error('Trusted window unavailable');window.webContents.send(REQUEST,{token,id,revision,kind,data});}catch(error){settle(error);}
+   });
+  }
+  function bound(r){if(r?.id!==id||r?.revision!==revision)throw Error('Stale guarded identity');}
+  function close(){
+   if(closed)return Promise.resolve();
+   if(closing)return closing;
+   settle(Error('Guarded renderer closing'));
+   // Cleanup must be acknowledged even after the export signal is aborted.
+   closing=Promise.resolve().then(()=>request('close',null,new AbortController().signal)).then(()=>{closed=true;active=null;}).finally(()=>{closing=null;});
+   return closing;
+  }
+  const renderer=Object.freeze({frame(r){bound(r);return request('frame',{index:r.index});},beginAudio(r){bound(r);return request('beginAudio',{totalFrames:r.totalFrames});},readAudio(r){bound(r);return request('readAudio',{startFrame:r.startFrame});},close});
+  active=renderer;
+  try{await request('open',snapshot);return renderer;}
+  catch(error){try{await close();}catch(cleanup){throw new AggregateError([error,cleanup],'Guarded renderer setup cleanup failed');}throw error;}
+ }
+ async function dispose(){
+  if(disposed)return;
+  await active?.close();
+  disposed=true;ipcMain.removeListener(REPLY,reply);
+ }
+ return Object.freeze({enabled:true,createRenderer,dispose,stats:()=>Object.freeze({active:!!active,pending:!!pending,disposed})});
+}
+module.exports={createGuardedRendererIpc,REQUEST,REPLY};
