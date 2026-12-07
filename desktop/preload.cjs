@@ -39,6 +39,8 @@ contextBridge.exposeInMainWorld('desktop', {
       ipcRenderer.on('guarded-export:renderer-request', listener);
       return () => ipcRenderer.removeListener('guarded-export:renderer-request', listener);
     },
+    prepare: (text, request) => ipcRenderer.invoke('guarded-export:prepare', text, request),
+    cancelPreparation: id => ipcRenderer.invoke('guarded-export:cancel-preparation', id),
     reply: message => ipcRenderer.send('guarded-export:renderer-reply', message)
   }),
   exportPdf: (data, name, openAfter) => ipcRenderer.invoke('export:pdf', data, name, openAfter),
