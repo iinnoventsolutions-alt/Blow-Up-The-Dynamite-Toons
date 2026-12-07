@@ -11,6 +11,7 @@ const { createTrustedProjectRegistry } = require('./isolated-export-project-regi
 const { createIsolatedElectronExportHarness } = require('./isolated-electron-export-harness.cjs');
 const { packagedEncoder } = require('./isolated-ffmpeg.cjs');
 const { createExportFormatPolicy } = require('./isolated-export-format-policy.cjs');
+const { createGuardedWindowExport } = require('./guarded-window-export.cjs');
 const metadata = require('../src/build-info.json');
 const previousDataDirectory = app.getPath('userData');
 // Preserve packaged recovery/preferences across the display-name correction.
@@ -106,6 +107,10 @@ app.whenReady().then(async () => {
     const isolatedExportRuntime = exportOptIn
       ? createIsolatedElectronExportHarness({ipcMain, window: thisWindow, pageURL, windowIsUsable, registry: exportProjects, resourcesPath: process.resourcesPath, dialog, formatPolicy, enabled: true})
       : createIsolatedExportRuntime({ipcMain, window: thisWindow, pageURL, windowIsUsable});
+    // Separate opt-in for the new guarded route; no start handler or capability changes yet.
+    const guardedRuntime = createGuardedWindowExport({ipcMain,window:thisWindow,pageURL,windowIsUsable,isPackaged:app.isPackaged,platform:process.platform,developmentOptIn:testExportOptIn && process.env.V1124_ENABLE_MP4_MOV==='1' && process.env.V1124_ENABLE_GUARDED_EXPORT==='1',capabilities:formatPolicy.capabilities,resourcesPath:process.resourcesPath});
+    void guardedRuntime.catch(error => console.error('[Guarded export] Initialization failed:', error?.name ?? 'Error'));
+    thisWindow.on('closed', () => { void guardedRuntime.then(runtime => runtime.dispose()).catch(error => console.error('[Guarded export] Window cleanup failed:', error?.name ?? 'Error')); });
     publishExportCapabilities = () => {
       // Legacy developer control visibility is separate from production runtime readiness.
       if (windowIsUsable(thisWindow)) {
