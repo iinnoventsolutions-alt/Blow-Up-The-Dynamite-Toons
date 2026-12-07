@@ -12,6 +12,7 @@ const { createIsolatedElectronExportHarness } = require('./isolated-electron-exp
 const { packagedEncoder } = require('./isolated-ffmpeg.cjs');
 const { createExportFormatPolicy } = require('./isolated-export-format-policy.cjs');
 const { createGuardedWindowExport } = require('./guarded-window-export.cjs');
+const { createGuardedPreparation } = require('./guarded-export-preparation.cjs');
 const metadata = require('../src/build-info.json');
 const previousDataDirectory = app.getPath('userData');
 // Preserve packaged recovery/preferences across the display-name correction.
@@ -74,6 +75,19 @@ app.whenReady().then(async () => {
   ipcMain.on('project:dirty', (event, value) => { trusted(event); if (typeof value === 'boolean') dirty = value; });
   ipcMain.on('project:close-after-save', (event) => { trusted(event); if (!dirty) closeWindow(win); });
   ipcMain.on('project:cancel-close', (event) => { trusted(event); quitRequested = false; });
+  let guardedPreparation = null;
+  // Register once for the application; capture the window binding before awaiting initialization.
+  for (const [channel,method] of [['guarded-export:prepare','prepare'],['guarded-export:cancel-preparation','cancel']]) {
+    ipcMain.handle(channel, async (event,...args) => {
+      trusted(event);
+      const binding = guardedPreparation;
+      if (!binding) throw Error('Guarded export unavailable');
+      const preparation = await binding;
+      trusted(event);
+      if (!preparation || binding !== guardedPreparation) throw Error('Guarded export unavailable');
+      return preparation[method](event,...args);
+    });
+  }
   let publishExportCapabilities = () => {};
   ipcMain.on('app:renderer-ready', (event) => { trusted(event); publishExportCapabilities(); if (pendingAction) { const name = pendingAction; pendingAction = null; sendToWindow(win, 'app:action', name); } });
   const action = (name) => () => {
@@ -109,6 +123,13 @@ app.whenReady().then(async () => {
       : createIsolatedExportRuntime({ipcMain, window: thisWindow, pageURL, windowIsUsable});
     // Separate opt-in for the new guarded route; no start handler or capability changes yet.
     const guardedRuntime = createGuardedWindowExport({ipcMain,window:thisWindow,pageURL,windowIsUsable,isPackaged:app.isPackaged,platform:process.platform,developmentOptIn:testExportOptIn && process.env.V1124_ENABLE_MP4_MOV==='1' && process.env.V1124_ENABLE_GUARDED_EXPORT==='1',capabilities:formatPolicy.capabilities,resourcesPath:process.resourcesPath});
+    const preparationBinding = guardedRuntime.then(runtime => runtime.enabled && windowIsUsable(thisWindow) ? createGuardedPreparation({runtime,dialog,window:thisWindow,authenticate:event=>assertTrustedSender(event,thisWindow,pageURL,windowIsUsable)}) : null);
+    guardedPreparation = preparationBinding;
+    void preparationBinding.catch(() => {});
+    thisWindow.on('closed', () => {
+      if (guardedPreparation === preparationBinding) guardedPreparation = null;
+      void preparationBinding.then(preparation => preparation?.close()).catch(() => {});
+    });
     void guardedRuntime.catch(error => console.error('[Guarded export] Initialization failed:', error?.name ?? 'Error'));
     thisWindow.on('closed', () => { void guardedRuntime.then(runtime => runtime.dispose()).catch(error => console.error('[Guarded export] Window cleanup failed:', error?.name ?? 'Error')); });
     publishExportCapabilities = () => {
