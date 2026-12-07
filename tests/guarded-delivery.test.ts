@@ -64,3 +64,52 @@ test('guarded delivery retains authority on setup failure until explicit disposa
  finally{await c.dispose();}
  assert.equal(authority.activeCount(),0);assert.deepEqual(await fs.readdir(f.temp),[]);
 }));
+
+test('guarded lifecycle cancels pending video and permits same-authority recovery',()=>sandbox(async(f:any)=>{
+ let entered!:()=>void;const ready=new Promise<void>(r=>entered=r);
+ let closed=0;
+ const {c,authority,owner,revision,request,destination}=setup(f,'mp4',true,{createRenderer(){return {async beginAudio(){return null;},async readAudio(){throw Error('unexpected audio');},async frame(){entered();return new Promise(()=>{});},close(){closed++;}};}});
+ try{
+  const run=c.run(),rejected=assert.rejects(run,{name:'AbortError'});await ready;
+  const cancel=c.cancel();assert.equal(c.dispose(),cancel);await rejected;await cancel;
+  assert.equal(closed,1);assert.equal(authority.activeCount(),0);
+  await assert.rejects(fs.stat(destination),{code:'ENOENT'});assert.deepEqual(await fs.readdir(f.temp),[]);
+  const next=authority.begin(owner,revision,request);authority.settle(owner,next.id,{cleanupComplete:true});
+ }finally{await c.dispose();}
+}));
+test('guarded lifecycle retains authority when renderer cleanup fails and retries',()=>sandbox(async(f:any)=>{
+ let attempts=0;
+ const {c,authority,owner,revision,request,destination}=setup(f,'mp4',true,{createRenderer(){return {async beginAudio(){return null;},async readAudio(){throw Error('unexpected audio');},async frame(){throw Error('renderer failed');},close(){if(++attempts===1)throw Error('renderer cleanup failed');}};}});
+ try{
+  await assert.rejects(c.run(),/renderer failed/);
+  await assert.rejects(c.dispose(),/renderer cleanup failed/);
+  assert.equal(authority.activeCount(),1);assert.throws(()=>authority.begin(owner,revision,request),/active/);
+  await c.dispose();assert.equal(attempts,2);assert.equal(authority.activeCount(),0);
+  await assert.rejects(fs.stat(destination),{code:'ENOENT'});assert.deepEqual(await fs.readdir(f.temp),[]);
+ }finally{await c.dispose();}
+}));
+test('guarded lifecycle preserves publication after late cancellation',()=>sandbox(async(f:any)=>{
+ const {c,authority,destination,bytes}=setup(f);
+ const link=fs.link;let cancel:Promise<void>|undefined;
+ fs.link=async(a,b)=>{await link(a,b);cancel=c.cancel();};
+ try{
+  const result=await c.run();assert.equal(result.published,true);assert.ok(cancel);await cancel;
+  assert.equal(authority.activeCount(),0);assert.deepEqual(await fs.readFile(destination),bytes);assert.deepEqual(await fs.readdir(f.temp),[]);
+ }finally{fs.link=link;await c.dispose();}
+}));
+test('guarded lifecycle retains authority on delivery cleanup failure after publication',()=>sandbox(async(f:any)=>{
+ const {c,authority,owner,revision,request,destination,bytes}=setup(f);
+ const rm=fs.rm;
+ fs.rm=async(p,...args)=>{if(path.basename(String(p)).startsWith('.rfdr-delivery-'))throw Error('injected cleanup');return rm(p,...args);};
+ try{
+  const result=await c.run();assert.equal(result.published,true);assert.equal(result.cleanupPending,true);
+  await assert.rejects(c.dispose(),AggregateError);assert.equal(authority.activeCount(),1);
+  assert.throws(()=>authority.begin(owner,revision,request),/active/);
+  assert.deepEqual(await fs.readFile(destination),bytes);
+ }finally{fs.rm=rm;await c.dispose();}
+ assert.equal(authority.activeCount(),0);assert.deepEqual(await fs.readdir(f.temp),[]);assert.deepEqual(await fs.readFile(destination),bytes);
+}));
+test('guarded lifecycle disposal before run releases authority without creating renderer',()=>sandbox(async(f:any)=>{
+ const {c,authority}=setup(f,'mp4',true,{createRenderer(){throw Error('must not create renderer');}});
+ await c.dispose();assert.equal(authority.activeCount(),0);assert.throws(()=>c.run(),/unavailable/);
+}));
