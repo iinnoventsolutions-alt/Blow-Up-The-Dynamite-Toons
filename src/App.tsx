@@ -11,7 +11,7 @@ const PerformanceDiagnostics=lazy(()=>import('./PerformanceDiagnostics'));
 import { browserRecent,clearBrowserRecent,rememberBrowserProject,browserRecovery,snapshotBrowserProject,clearBrowserRecovery } from './browser-store';
 import { exportAnimatic } from './animatic-export';
 import {unifiedExportRoute} from './unified-export-route';
-import {guardedDialogExport} from './guarded-dialog-export';
+import {guardedDialogExport,PublishedCleanupPending,ExportCleanupPending} from './guarded-dialog-export';
 import {exportFormats,exportProfile,extendedExportProfile,exportFormatStatus,EXTENDED_EXPORT_MAX_SECONDS,EXTENDED_EXPORT_MAX_FRAMES,type ExportFormat,type ExportCapabilities,DESKTOP_ENCODED_OUTPUT_MAX_BYTES} from './export-capabilities';
 import { attachIsolatedStoryboardRenderer } from './isolated-electron-renderer';
 import {createStaticFrameCache,type StaticFrameCache} from './static-frame-cache';
@@ -105,6 +105,7 @@ export default function App() {
   const [audioSelection,setAudioSelection]=useState<AudioSelection|null>(null),[importingAudio,setImportingAudio]=useState(false);
   useEffect(()=>{if(project)releaseUnusedAudio(project.audioAssets);},[project]);
   const audioInput=useRef<HTMLInputElement>(null);
+  const guardedRecovery=useRef<string|null>(null);
   const [guardedProgressLabel,setGuardedProgressLabel]=useState<string|null>(null);
   const [guardedCancelling,setGuardedCancelling]=useState(false);
   const [exportProgress,setExportProgress]=useState<number|null>(null),exportAbort=useRef<AbortController|null>(null);
@@ -367,6 +368,12 @@ export default function App() {
     const current=latest.current;
     if(!guardedRoute||!channel||!current||busyRef.current||!capabilities[format]||!extendedExportProfile(current).eligible)return;
     setActiveExportFormat(format);setPlaying(false);busyRef.current=true;
+    if(guardedRecovery.current){
+      try{await channel.cancelPreparation(guardedRecovery.current);guardedRecovery.current=null;report('Export cleanup recovered. Select Export animatic again.');}
+      catch{report('Export cleanup remains pending. Retry MP4/MOV export to recover.');}
+      finally{busyRef.current=false;}
+      return;
+    }
     const abort=new AbortController();exportAbort.current=abort;setExportProgress(0);
     setGuardedProgressLabel('Choose export destination…');setGuardedCancelling(false);
     const cancelling=()=>{setGuardedCancelling(true);setGuardedProgressLabel('Cancelling — waiting for cleanup…');};
@@ -376,7 +383,7 @@ export default function App() {
       setGuardedProgressLabel(phase==='frames'?labels.frames+' '+Math.round(fraction*100)+'%':labels[phase]);
       setExportProgress(phase==='frames'?fraction:0);
     });report(saved?format.toUpperCase()+' video exported.':'Export cancelled');}
-    catch(error){report((error as Error).message);}
+    catch(error){if(error instanceof PublishedCleanupPending||error instanceof ExportCleanupPending){guardedRecovery.current=error.sessionId;report(error.message+' Retry MP4/MOV export to recover.');}else report((error as Error).message);}
     finally{abort.signal.removeEventListener('abort',cancelling);setGuardedProgressLabel(null);setGuardedCancelling(false);busyRef.current=false;exportAbort.current=null;setExportProgress(null);}
   };
   const jumpPitch = (offset: number) => { if (!project || !panel) return; setPlaying(false); const panels = allPanels(project); const current = panels.findIndex(p => p.panel.id === panel.id); const index = Math.max(0, Math.min(panels.length - 1, current + offset)); select(panels[index].panel.id); setPlayFrame(panels.slice(0, index).reduce((n, p) => n + p.panel.duration, 0)); };
