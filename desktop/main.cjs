@@ -78,7 +78,8 @@ app.whenReady().then(async () => {
   ipcMain.on('project:close-after-save', (event) => { trusted(event); if (!dirty) closeWindow(win); });
   ipcMain.on('project:cancel-close', (event) => { trusted(event); quitRequested = false; });
   let guardedPreparation = null;
-  let guardedCleanup = Promise.resolve();
+  const {createGuardedWindowRecovery}=require('./guarded-window-recovery.cjs');
+  const guardedRecovery=createGuardedWindowRecovery();
   registerGuardedPreparationIpc({ipcMain,authenticate:trusted,getBinding:()=>guardedPreparation});
   let publishExportCapabilities = () => {};
   ipcMain.on('app:renderer-ready', (event) => { trusted(event); publishExportCapabilities(); if (pendingAction) { const name = pendingAction; pendingAction = null; sendToWindow(win, 'app:action', name); } });
@@ -115,23 +116,31 @@ app.whenReady().then(async () => {
       : createIsolatedExportRuntime({ipcMain, window: thisWindow, pageURL, windowIsUsable});
     // Separate opt-in for the guarded route; legacy developer WebM remains independent.
     const guardedRequested = guardedRouteRequested({isPackaged:app.isPackaged,platform:process.platform,testExportOptIn,env:process.env});
-    const guardedRuntime = guardedCleanup.then(() => windowIsUsable(thisWindow) ? createGuardedWindowExport({ipcMain,window:thisWindow,pageURL,windowIsUsable,isPackaged:app.isPackaged,platform:process.platform,developmentOptIn:guardedRequested,capabilities:formatPolicy.capabilities,resourcesPath:process.resourcesPath}) : {enabled:false,dispose:async()=>{}});
+    const guardedRuntime = guardedRecovery.recover().then(() => windowIsUsable(thisWindow) ? createGuardedWindowExport({ipcMain,window:thisWindow,pageURL,windowIsUsable,isPackaged:app.isPackaged,platform:process.platform,developmentOptIn:guardedRequested,capabilities:formatPolicy.capabilities,resourcesPath:process.resourcesPath}) : {enabled:false,dispose:async()=>{}});
     const preparationBinding = guardedRuntime.then(runtime => runtime.enabled && windowIsUsable(thisWindow) ? createGuardedPreparation({runtime,dialog,window:thisWindow,authenticate:event=>assertTrustedSender(event,thisWindow,pageURL,windowIsUsable)}) : null);
     guardedPreparation = preparationBinding;
     void preparationBinding.catch(() => {});
-    thisWindow.on('closed', () => {
+    let guardedRetired=false;
+    const retireGuarded=()=>{
+      if(guardedRetired)return;
+      guardedRetired=true;
       if (guardedPreparation === preparationBinding) guardedPreparation = null;
       void preparationBinding.then(preparation => preparation?.close()).catch(() => {});
-    });
+      void guardedRecovery.retire(guardedRuntime).catch(error=>console.error('[Guarded export] Window cleanup failed:',error?.name??'Error'));
+    };
+    thisWindow.on('closed',retireGuarded);
+    thisWindow.webContents.on('render-process-gone',retireGuarded);
     void guardedRuntime.catch(error => console.error('[Guarded export] Initialization failed:', error?.name ?? 'Error'));
-    thisWindow.on('closed', () => {
-      guardedCleanup = guardedRuntime.then(runtime => runtime.dispose());
-      void guardedCleanup.catch(error => console.error('[Guarded export] Window cleanup failed:', error?.name ?? 'Error'));
-    });
+
     publishExportCapabilities = () => {
       // Legacy developer control visibility is separate from production runtime readiness.
       if (windowIsUsable(thisWindow)) {
         thisWindow.webContents.send('isolated-export:available', exportOptIn && testExportOptIn);
+        if(guardedRetired){
+          thisWindow.webContents.send('guarded-export:route', Boolean(guardedRequested));
+          thisWindow.webContents.send('isolated-export:capabilities', guardedRouteCapabilities({requested:guardedRequested,ready:false,exportOptIn,capabilities:formatPolicy.capabilities}));
+          return;
+        }
         void preparationBinding.then(preparation => {
           if (guardedPreparation !== preparationBinding || !windowIsUsable(thisWindow)) return;
           thisWindow.webContents.send('guarded-export:route', Boolean(guardedRequested));
