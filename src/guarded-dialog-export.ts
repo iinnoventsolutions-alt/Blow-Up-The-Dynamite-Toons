@@ -2,10 +2,12 @@ import {createGuardedProgress,type GuardedProgress} from './guarded-export-progr
 import type {Project} from './model.ts';
 import {guardedProjectPreparation} from './guarded-project-preparation.ts';
 export class ExportCleanupPending extends Error {
- constructor(readonly sessionId:string,cause:unknown){super('Export failed; cleanup remains pending.',{cause});this.name='ExportCleanupPending';}
+ readonly sessionId:string;
+ constructor(sessionId:string,cause:unknown){super('Export failed; cleanup remains pending.',{cause});this.sessionId=sessionId;this.name='ExportCleanupPending';}
 }
 export class PublishedCleanupPending extends Error {
- constructor(readonly sessionId:string){super('Video exported; cleanup remains pending.');this.name='PublishedCleanupPending';}
+ readonly sessionId:string;
+ constructor(sessionId:string){super('Video exported; cleanup remains pending.');this.sessionId=sessionId;this.name='PublishedCleanupPending';}
 }
 type Channel=NonNullable<NonNullable<Window['desktop']>['guardedExport']>;
 export async function guardedDialogExport(project:Project,format:'mp4'|'mov',channel:Pick<Channel,'prepare'|'start'|'cancelPreparation'>&Partial<Pick<Channel,'onProgress'>>,signal:AbortSignal,onProgress?:(progress:GuardedProgress)=>void){
