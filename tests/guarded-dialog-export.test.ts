@@ -20,9 +20,9 @@ test('guarded dialog dismissal does not start encoding',async()=>{
 });
 test('guarded dialog cancellation during preparation releases reservation before start',async()=>{
  const abort=new AbortController();let released=false;
- await assert.rejects(guardedDialogExport(makeProject('Test',1920,1080,24),'mp4',{
+ await assert.equal(await guardedDialogExport(makeProject('Test',1920,1080,24),'mp4',{
   async prepare(){abort.abort();return {id:'session'};},async start(){assert.fail('Unexpected start');},async cancelPreparation(id){assert.equal(id,'session');released=true;}
- },abort.signal),{name:'AbortError'});
+ },abort.signal),false);
  assert.equal(released,true);
 });
 test('guarded dialog active cancellation reaches trusted session',async()=>{
