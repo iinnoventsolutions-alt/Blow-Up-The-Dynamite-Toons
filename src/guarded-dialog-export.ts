@@ -14,7 +14,7 @@ export async function guardedDialogExport(project:Project,format:'mp4'|'mov',cha
  const prepared=await channel.prepare(snapshot.text,snapshot.request);
  if(!prepared)return false;
  const id=prepared.id;
- if(signal.aborted){await channel.cancelPreparation(id);signal.throwIfAborted();}
+ if(signal.aborted){try{await channel.cancelPreparation(id);}catch(error){throw new ExportCleanupPending(id,error);}signal.throwIfAborted();}
  let cancellation:Promise<void>|undefined;
  const cancel=()=>{cancellation=channel.cancelPreparation(id);void cancellation.catch(()=>{});};
  const unsubscribe=onProgress&&channel.onProgress?.(createGuardedProgress(id,update=>{if(!signal.aborted)onProgress(update);}));
@@ -23,7 +23,7 @@ export async function guardedDialogExport(project:Project,format:'mp4'|'mov',cha
   let result:{published?:boolean;cleanupPending?:boolean}|undefined;
   try{result=await channel.start(id) as typeof result;}catch(error){
    // A failed operation may still own resources; retry release, preserving the original error.
-   try{await channel.cancelPreparation(id);}catch{throw new ExportCleanupPending(id,error);}
+   try{if(cancellation)await cancellation.catch(()=>channel.cancelPreparation(id));else await channel.cancelPreparation(id);}catch{throw new ExportCleanupPending(id,error);}
    throw error;
   }
   if(result?.published===true&&result.cleanupPending){
