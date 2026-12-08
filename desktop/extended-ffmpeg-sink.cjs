@@ -9,7 +9,8 @@ const {selectExportEncoder}=require('./isolated-export-encoder-router.cjs');
 const {buildEncodingArgs}=require('./isolated-export-encoding-profile.cjs');
 const {exportCapacity,planExtendedExport,validateExtendedEncodedBytes}=require('./extended-export-capacity.cjs');
 const {createExtendedExportProcessLifecycle}=require('./extended-export-process-lifecycle.cjs');
-async function createExtendedFfmpegSink({resourcesPath,geometry,format,audio,signal,encoderOptions,spawnProcess=spawn,selectEncoder=selectExportEncoder,idleMs=exportCapacity.ENCODE_IDLE_MS,elapsedMs=exportCapacity.MAX_ENCODE_ELAPSED_MS,terminationMs=5000,monitorMs=1000,statfs=fs.statfs,statOutput=fs.lstat}){
+async function createExtendedFfmpegSink({resourcesPath,geometry,format,audio,signal,encoderOptions,spawnProcess=spawn,selectEncoder=selectExportEncoder,idleMs=exportCapacity.ENCODE_IDLE_MS,elapsedMs=exportCapacity.MAX_ENCODE_ELAPSED_MS,terminationMs=5000,monitorMs=1000,statfs=fs.statfs,statOutput=fs.lstat,maxEncodedBytes=exportCapacity.MAX_ENCODED_BYTES}){
+ if(!Number.isSafeInteger(maxEncodedBytes)||maxEncodedBytes<1||maxEncodedBytes>exportCapacity.MAX_ENCODED_BYTES)throw new RangeError('Invalid encoded output ceiling');
  if(!Number.isSafeInteger(idleMs)||idleMs<1||idleMs>exportCapacity.ENCODE_IDLE_MS||!Number.isSafeInteger(elapsedMs)||elapsedMs<idleMs||elapsedMs>exportCapacity.MAX_ENCODE_ELAPSED_MS||!Number.isSafeInteger(terminationMs)||terminationMs<1||terminationMs>5000)throw new RangeError('Invalid lifecycle timeout');
  if(!Number.isSafeInteger(monitorMs)||monitorMs<1||monitorMs>1000)throw new RangeError('Invalid monitoring interval');
  if(!['mp4','mov'].includes(format))throw new Error('Extended MP4/MOV only');
@@ -42,7 +43,7 @@ async function createExtendedFfmpegSink({resourcesPath,geometry,format,audio,sig
  async function checkCapacity(){
   let stat;
   try{stat=await statOutput(output);}catch(e){if(e.code!=='ENOENT')throw e;}
-  if(stat&&(!stat.isFile()||stat.size>exportCapacity.MAX_ENCODED_BYTES))throw new Error('Extended encoded output ceiling exceeded or invalid file');
+  if(stat&&(!stat.isFile()||stat.size>maxEncodedBytes))throw new Error('Extended encoded output ceiling exceeded or invalid file');
   const space=await statfs(directory,{bigint:true});
   if(typeof space?.bavail!=='bigint'||typeof space?.bsize!=='bigint'||space.bavail<0n||space.bsize<=0n)throw new Error('Invalid filesystem capacity');
   if(space.bavail*space.bsize<BigInt(exportCapacity.RESERVE_BYTES))throw new Error('Extended export disk reserve exhausted');
@@ -55,7 +56,7 @@ async function createExtendedFfmpegSink({resourcesPath,geometry,format,audio,sig
  }
  function launch(){
   const profile=buildEncodingArgs({format,width,height,fps,hasAudio:!!audio.staged,audioChannels:2,audioFile:audio.staged?.audioFile,output});
-  const args=Object.freeze([...profile.slice(0,-1),'-fs',String(exportCapacity.MAX_ENCODED_BYTES),profile.at(-1)]);
+  const args=Object.freeze([...profile.slice(0,-1),'-fs',String(maxEncodedBytes),profile.at(-1)]);
   child=spawnProcess(binary,args,{shell:false,stdio:['pipe','ignore','pipe'],windowsHide:true});
   lifecycle=createExtendedExportProcessLifecycle(child,{timeoutMs:terminationMs});
   resetIdle();elapsedTimer=setTimeout(()=>stop(new Error('Encoder elapsed timeout')),elapsedMs);
@@ -87,6 +88,7 @@ async function createExtendedFfmpegSink({resourcesPath,geometry,format,audio,sig
    await monitorWork;await checkCapacity();ensure();
    const stat=await fs.lstat(output);if(!stat.isFile())throw new Error('Invalid encoded file');
    validateExtendedEncodedBytes(stat.size);
+   if(stat.size>maxEncodedBytes)throw Error('Extended encoded output ceiling exceeded');
    const validated=await validateExtendedContainer(output,{geometry,hasAudio:!!audio.staged,signal:validationAbort.signal});
    ensure();
    const finalStat=await fs.lstat(output);
