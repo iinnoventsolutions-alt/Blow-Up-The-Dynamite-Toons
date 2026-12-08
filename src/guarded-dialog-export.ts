@@ -1,6 +1,9 @@
 import {createGuardedProgress,type GuardedProgress} from './guarded-export-progress.ts';
 import type {Project} from './model.ts';
 import {guardedProjectPreparation} from './guarded-project-preparation.ts';
+export class ExportCleanupPending extends Error {
+ constructor(readonly sessionId:string,cause:unknown){super('Export failed; cleanup remains pending.',{cause});this.name='ExportCleanupPending';}
+}
 export class PublishedCleanupPending extends Error {
  constructor(readonly sessionId:string){super('Video exported; cleanup remains pending.');this.name='PublishedCleanupPending';}
 }
@@ -17,7 +20,12 @@ export async function guardedDialogExport(project:Project,format:'mp4'|'mov',cha
  const unsubscribe=onProgress&&channel.onProgress?.(createGuardedProgress(id,update=>{if(!signal.aborted)onProgress(update);}));
  signal.addEventListener('abort',cancel,{once:true});
  try{
-  const result=await channel.start(id) as {published?:boolean;cleanupPending?:boolean}|undefined;
+  let result:{published?:boolean;cleanupPending?:boolean}|undefined;
+  try{result=await channel.start(id) as typeof result;}catch(error){
+   // A failed operation may still own resources; retry release, preserving the original error.
+   try{await channel.cancelPreparation(id);}catch{throw new ExportCleanupPending(id,error);}
+   throw error;
+  }
   if(result?.published===true&&result.cleanupPending){
    // Retry only the retained session, never the export itself.
    try{await channel.cancelPreparation(id);}catch{throw new PublishedCleanupPending(id);}
