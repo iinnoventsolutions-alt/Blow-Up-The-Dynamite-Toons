@@ -1,7 +1,7 @@
 /** D8-D3-D6-C3-B: isolated composition; all dependencies supplied by trusted main code. */
 const {createGuardedMainTransport}=require('./guarded-main-transport.cjs');
 const {createConnectedExtendedDelivery}=require('./connected-extended-delivery.cjs');
-function createGuardedDelivery({authority,owner,revision,request,createRenderer,destination,resourcesPath,encoderOptions,sinkOptions,statfs,deliveryStatfs,timeoutMs}={}){
+function createGuardedDelivery({authority,owner,revision,request,createRenderer,destination,resourcesPath,encoderOptions,sinkOptions,statfs,deliveryStatfs,timeoutMs,onProgress=()=>{}}={}){
  if(typeof createRenderer!=='function')throw TypeError('Trusted renderer factory required');
  const session=authority.begin(owner,revision,request);
  let renderer,transport,delivery,operation,cleanup,started=false,settled=false,released=false,rendererClosed=false;
@@ -30,7 +30,7 @@ function createGuardedDelivery({authority,owner,revision,request,createRenderer,
    renderer=await createRenderer(session.snapshot,Object.freeze({id:session.id,revision:session.revision}),session.signal);
    session.signal.throwIfAborted();
    transport=createGuardedMainTransport(session,renderer,{timeoutMs});
-   delivery=createConnectedExtendedDelivery({geometry:transport.geometry,ipc:transport.ipc,renderFrame:transport.renderFrame,format:session.input.format,signal:session.signal,destination,resourcesPath,encoderOptions,sinkOptions,statfs,deliveryStatfs});
+   delivery=createConnectedExtendedDelivery({geometry:transport.geometry,ipc:transport.ipc,renderFrame:transport.renderFrame,format:session.input.format,signal:session.signal,destination,resourcesPath,encoderOptions,sinkOptions,statfs,deliveryStatfs,onProgress:(phase,fraction)=>{try{onProgress({id:session.id,phase,fraction});}catch{/* Progress must not affect delivery. */}}});
    return delivery.run();
   }).finally(()=>{settled=true;});
   return operation;
