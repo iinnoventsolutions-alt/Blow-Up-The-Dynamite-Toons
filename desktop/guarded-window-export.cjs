@@ -17,7 +17,10 @@ async function createGuardedWindowExport({ipcMain,window,pageURL,windowIsUsable,
  function begin(event,revision,request,destination){
   trusted(event);if(active)throw Error('Export or cleanup active');
   // Destination must be supplied by trusted main code, never directly by renderer IPC.
-  const delivery=createGuardedDelivery({authority,owner,revision,request,destination,resourcesPath,createRenderer:ipc.createRenderer,onProgress:update=>{if(!closing&&active?.id===update.id&&windowIsUsable(window))owner.send('guarded-export:progress',update);}});
+  let lastFrameNotice=-Infinity;
+  const delivery=createGuardedDelivery({authority,owner,revision,request,destination,resourcesPath,createRenderer:ipc.createRenderer,onProgress:update=>{if(closing||active?.id!==update.id||!windowIsUsable(window))return;
+   if(update.phase==='frames'&&update.fraction>0&&update.fraction<1){const now=performance.now();if(now-lastFrameNotice<100)return;lastFrameNotice=now;}
+   owner.send('guarded-export:progress',update);}});
   active=delivery;
   return Object.freeze({id:delivery.id,run:delivery.run});
  }
@@ -28,6 +31,7 @@ async function createGuardedWindowExport({ipcMain,window,pageURL,windowIsUsable,
   if(active===delivery)active=null;
  }
  async function cancel(event,id){trusted(event);if(!active||active.id!==id)throw Error('Unknown guarded session');await release();}
+ function disconnect(){closing=true;authority.closeOwner(owner);ipc.disconnect();}
  function dispose(){
   if(disposed)return Promise.resolve();
   if(cleanup)return cleanup;
@@ -35,6 +39,6 @@ async function createGuardedWindowExport({ipcMain,window,pageURL,windowIsUsable,
   cleanup=Promise.resolve().then(async()=>{await release();await ipc.dispose();disposed=true;}).finally(()=>{cleanup=null;});
   return cleanup;
  }
- return Object.freeze({enabled:true,publish,begin,cancel,dispose,stats:()=>Object.freeze({active:!!active,closing,disposed,authority:authority.activeCount()})});
+ return Object.freeze({enabled:true,publish,begin,cancel,disconnect,dispose,stats:()=>Object.freeze({active:!!active,closing,disposed,authority:authority.activeCount()})});
 }
 module.exports={createGuardedWindowExport};
