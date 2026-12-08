@@ -17,7 +17,7 @@ async function createGuardedWindowExport({ipcMain,window,pageURL,windowIsUsable,
  function begin(event,revision,request,destination){
   trusted(event);if(active)throw Error('Export or cleanup active');
   // Destination must be supplied by trusted main code, never directly by renderer IPC.
-  const delivery=createGuardedDelivery({authority,owner,revision,request,destination,resourcesPath,createRenderer:ipc.createRenderer});
+  const delivery=createGuardedDelivery({authority,owner,revision,request,destination,resourcesPath,createRenderer:ipc.createRenderer,onProgress:update=>{if(!closing&&active?.id===update.id&&windowIsUsable(window))owner.send('guarded-export:progress',update);}});
   active=delivery;
   return Object.freeze({id:delivery.id,run:delivery.run});
  }
