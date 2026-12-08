@@ -40,6 +40,7 @@ contextBridge.exposeInMainWorld('desktop', {
       return () => ipcRenderer.removeListener('guarded-export:renderer-request', listener);
     },
     prepare: (text, request) => ipcRenderer.invoke('guarded-export:prepare', text, request),
+    start: id => ipcRenderer.invoke('guarded-export:start', id),
     cancelPreparation: id => ipcRenderer.invoke('guarded-export:cancel-preparation', id),
     reply: message => ipcRenderer.send('guarded-export:renderer-reply', message)
   }),
