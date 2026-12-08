@@ -12,7 +12,7 @@ test('SA-2 preload exposes only fixed, named IPC channels', () => {
   const expected = [
     'isolated-export:start', 'isolated-export:progress', 'isolated-export:cancel',
     'isolated-export:browser-reply',
-    'guarded-export:renderer-reply', 'guarded-export:prepare', 'guarded-export:cancel-preparation',
+    'guarded-export:renderer-reply', 'guarded-export:prepare', 'guarded-export:start', 'guarded-export:cancel-preparation',
     'export:pdf', 'project:save', 'project:open', 'project:recent', 'project:clear-recent',
     'project:open-recent', 'project:new', 'project:recovery',
     'project:recover', 'project:discard-recovery', 'project:snapshot',
