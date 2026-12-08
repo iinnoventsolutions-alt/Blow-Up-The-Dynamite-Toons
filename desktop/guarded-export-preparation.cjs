@@ -2,10 +2,11 @@
 const path=require('node:path');
 const {validateExportRequest}=require('./isolated-export-ipc-contract.cjs');
 function createGuardedPreparation({runtime,dialog,window,authenticate}){
- let pending=false,prepared=null,closed=false,running=false,cancelling=null,released=false;
+ let pending=false,prepared=null,closed=false,running=false,cancelling=null,released=false,started=false,lastReleased=null;
  async function prepare(event,text,request){
   authenticate(event);
   if(closed||pending||prepared||running||cancelling)throw Error('Export preparation unavailable');
+  lastReleased=null;
   const input=validateExportRequest(request,{allowMp4Mov:true});
   if(!['mp4','mov'].includes(input.format))throw Error('Extended format required');
   pending=true;
@@ -18,11 +19,11 @@ function createGuardedPreparation({runtime,dialog,window,authenticate}){
    const destination=result.filePath;
    if(typeof destination!=='string'||!path.isAbsolute(destination)||path.normalize(destination)!==destination||path.extname(destination)!=='.'+input.format)throw Error('Invalid export destination');
    const session=runtime.begin(event,revision,input,destination);
-   prepared=session;released=false;
+   prepared=session;released=false;started=false;
    return {id:session.id};
   }finally{pending=false;}
  }
- function take(event,id){authenticate(event);if(closed||running||cancelling||!prepared||prepared.id!==id)throw Error('Unknown preparation');const session=prepared;prepared=null;return session;}
+ function take(event,id){authenticate(event);if(closed||started||running||cancelling||!prepared||prepared.id!==id)throw Error('Unknown preparation');const session=prepared;prepared=null;return session;}
  function release(event,id){
   if(released)return Promise.resolve();
   if(cancelling)return cancelling;
@@ -31,21 +32,25 @@ function createGuardedPreparation({runtime,dialog,window,authenticate}){
  }
  async function cancel(event,id){
   authenticate(event);
+  if(!closed&&!prepared&&lastReleased===id)return;
   if(closed||!prepared||prepared.id!==id)throw Error('Unknown preparation');
   await release(event,id);
-  if(!running)prepared=null;
+  if(!running){lastReleased=id;prepared=null;}
  }
  async function start(event,id){
   authenticate(event);
   if(closed||running||cancelling||!prepared||prepared.id!==id)throw Error('Unknown preparation');
-  const session=prepared;running=true;
+  const session=prepared;running=true;started=true;
   try{
    let result, failure, failed=false;
    try{result=await session.run();}catch(error){failure=error;failed=true;}
-   await release(event,id);
-   prepared=null;
+   try{await release(event,id);}catch(cleanup){
+    if(!failed&&result?.published===true)return {...result,cleanupPending:true};
+    throw new AggregateError(failed?[failure,cleanup]:[cleanup],'Export cleanup incomplete',{cause:failed?failure:cleanup});
+   }
+   lastReleased=id;prepared=null;
    if(failed)throw failure;
-   return result;
+   return result?.published===true?{...result,cleanupPending:false}:result;
   }finally{running=false;}
  }
  function close(){closed=true;prepared=null;}
