@@ -45,7 +45,8 @@ function createGuardedPreparation({runtime,dialog,window,authenticate}){
    try{result=await session.run();}catch(error){failure=error;failed=true;}
    try{await release(event,id);}catch(cleanup){
     if(!failed&&result?.published===true)return {...result,cleanupPending:true};
-    throw new AggregateError(failed?[failure,cleanup]:[cleanup],'Export cleanup incomplete',{cause:failed?failure:cleanup});
+    if(!failed)throw cleanup;
+    throw new AggregateError([failure,cleanup],'Export cleanup incomplete',{cause:failure});
    }
    lastReleased=id;prepared=null;
    if(failed)throw failure;
