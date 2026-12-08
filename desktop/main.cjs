@@ -11,6 +11,7 @@ const { createTrustedProjectRegistry } = require('./isolated-export-project-regi
 const { createIsolatedElectronExportHarness } = require('./isolated-electron-export-harness.cjs');
 const { packagedEncoder } = require('./isolated-ffmpeg.cjs');
 const { createExportFormatPolicy } = require('./isolated-export-format-policy.cjs');
+const {guardedRouteRequested,guardedRouteCapabilities}=require('./guarded-route-policy.cjs');
 const { createGuardedWindowExport } = require('./guarded-window-export.cjs');
 const { createGuardedPreparation } = require('./guarded-export-preparation.cjs');
 const { registerGuardedPreparationIpc } = require('./guarded-preparation-ipc.cjs');
@@ -113,7 +114,7 @@ app.whenReady().then(async () => {
       ? createIsolatedElectronExportHarness({ipcMain, window: thisWindow, pageURL, windowIsUsable, registry: exportProjects, resourcesPath: process.resourcesPath, dialog, formatPolicy, enabled: true})
       : createIsolatedExportRuntime({ipcMain, window: thisWindow, pageURL, windowIsUsable});
     // Separate opt-in for the guarded route; legacy developer WebM remains independent.
-    const guardedRequested = !app.isPackaged && process.platform==='darwin' && testExportOptIn && process.env.V1124_ENABLE_MP4_MOV==='1' && process.env.V1124_ENABLE_GUARDED_EXPORT==='1';
+    const guardedRequested = guardedRouteRequested({isPackaged:app.isPackaged,platform:process.platform,testExportOptIn,env:process.env});
     const guardedRuntime = guardedCleanup.then(() => windowIsUsable(thisWindow) ? createGuardedWindowExport({ipcMain,window:thisWindow,pageURL,windowIsUsable,isPackaged:app.isPackaged,platform:process.platform,developmentOptIn:guardedRequested,capabilities:formatPolicy.capabilities,resourcesPath:process.resourcesPath}) : {enabled:false,dispose:async()=>{}});
     const preparationBinding = guardedRuntime.then(runtime => runtime.enabled && windowIsUsable(thisWindow) ? createGuardedPreparation({runtime,dialog,window:thisWindow,authenticate:event=>assertTrustedSender(event,thisWindow,pageURL,windowIsUsable)}) : null);
     guardedPreparation = preparationBinding;
@@ -134,7 +135,7 @@ app.whenReady().then(async () => {
         void preparationBinding.then(preparation => {
           if (guardedPreparation !== preparationBinding || !windowIsUsable(thisWindow)) return;
           thisWindow.webContents.send('guarded-export:route', Boolean(guardedRequested));
-          thisWindow.webContents.send('isolated-export:capabilities', {webm:true,mp4:exportOptIn && formatPolicy.capabilities.mp4 && (!guardedRequested || !!preparation),mov:exportOptIn && formatPolicy.capabilities.mov && (!guardedRequested || !!preparation)});
+          thisWindow.webContents.send('isolated-export:capabilities', guardedRouteCapabilities({requested:guardedRequested,ready:!!preparation,exportOptIn,capabilities:formatPolicy.capabilities}));
         }).catch(() => {
           if (guardedPreparation !== preparationBinding || !windowIsUsable(thisWindow)) return;
           thisWindow.webContents.send('guarded-export:route', Boolean(guardedRequested));
