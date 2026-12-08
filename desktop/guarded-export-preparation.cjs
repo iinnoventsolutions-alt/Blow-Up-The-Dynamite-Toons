@@ -2,7 +2,7 @@
 const path=require('node:path');
 const {validateExportRequest}=require('./isolated-export-ipc-contract.cjs');
 function createGuardedPreparation({runtime,dialog,window,authenticate}){
- let pending=false,prepared=null,closed=false,running=false,cancelling=null,released=false,started=false,lastReleased=null;
+ let pending=false,prepared=null,closed=false,running=false,cancelling=null,released=false,started=false,lastReleased=null,cancelRequested=false;
  async function prepare(event,text,request){
   authenticate(event);
   if(closed||pending||prepared||running||cancelling)throw Error('Export preparation unavailable');
@@ -18,7 +18,7 @@ function createGuardedPreparation({runtime,dialog,window,authenticate}){
    const destination=result.filePath;
    if(typeof destination!=='string'||!path.isAbsolute(destination)||path.normalize(destination)!==destination||path.extname(destination)!=='.'+input.format)throw Error('Invalid export destination');
    const session=runtime.begin(event,revision,input,destination);
-   prepared=session;released=false;started=false;
+   prepared=session;released=false;started=false;cancelRequested=false;
    return {id:session.id};
   }finally{pending=false;}
  }
@@ -33,6 +33,7 @@ function createGuardedPreparation({runtime,dialog,window,authenticate}){
   authenticate(event);
   if(!closed&&lastReleased===id&&prepared?.id!==id)return;
   if(closed||!prepared||prepared.id!==id)throw Error('Unknown preparation');
+  cancelRequested=true;
   await release(event,id);
   if(!running&&prepared?.id===id){lastReleased=id;prepared=null;}
  }
@@ -49,7 +50,10 @@ function createGuardedPreparation({runtime,dialog,window,authenticate}){
     throw new AggregateError([failure,cleanup],'Export cleanup incomplete',{cause:failure});
    }
    lastReleased=id;prepared=null;
-   if(failed)throw failure;
+   if(failed){
+    if(cancelRequested&&failure?.name==='AbortError')return {cancelled:true};
+    throw failure;
+   }
    return result?.published===true?{...result,cleanupPending:false}:result;
   }finally{running=false;}
  }
