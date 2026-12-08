@@ -1,5 +1,5 @@
 function registerGuardedPreparationIpc({ipcMain,authenticate,getBinding}){
- for(const [channel,method] of [['guarded-export:prepare','prepare'],['guarded-export:cancel-preparation','cancel']]){
+ for(const [channel,method] of [['guarded-export:prepare','prepare'],['guarded-export:start','start'],['guarded-export:cancel-preparation','cancel']]){
   ipcMain.handle(channel,async(event,...args)=>{
    authenticate(event);
    const binding=getBinding();
