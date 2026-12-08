@@ -15,7 +15,7 @@ async function requestFrame(renderFrame,index,signal){
  try{return await Promise.race([deadline,Promise.resolve().then(()=>{signal.throwIfAborted();return renderFrame(index,signal);})]);}
  finally{clearTimeout(timer);signal.removeEventListener('abort',onAbort);}
 }
-function createConnectedExtendedExport({ipc,geometry,format,resourcesPath,signal,renderFrame,encoderOptions,statfs,sinkOptions={}}){
+function createConnectedExtendedExport({ipc,geometry,format,resourcesPath,signal,renderFrame,encoderOptions,statfs,sinkOptions={},onProgress=()=>{}}){
  if(!['mp4','mov'].includes(format)||typeof renderFrame!=='function')throw new TypeError('Invalid connected export');
  const settings=Object.freeze({...geometry});
  planExtendedExport({...settings,hasAudio:true});
@@ -28,18 +28,22 @@ function createConnectedExtendedExport({ipc,geometry,format,resourcesPath,signal
   started=true;
   active=Promise.resolve().then(async()=>{
    lifetime.throwIfAborted();
+   onProgress('audio',0);
    const audio=await stageExtendedIpcAudio({ipc,geometry:settings,signal:lifetime},statfs);
    const token=owner.register('staged audio',()=>audio.dispose());
    lifetime.throwIfAborted();
    sink=await createExtendedFfmpegSink({...sinkOptions,resourcesPath,geometry:settings,format,audio,signal:lifetime,encoderOptions});
    owner.register('encoder and workspace',()=>sink.dispose());
    owner.transfer(token);
+   onProgress('frames',0);
    for(let index=0;index<settings.frameCount;index++){
     lifetime.throwIfAborted();
     const frame=await requestFrame(renderFrame,index,lifetime);
     lifetime.throwIfAborted();
     await sink.writeFrame(frame);
+    onProgress('frames',(index+1)/settings.frameCount);
    }
+   onProgress('finalizing',1);
    const result=await sink.finish();
    lifetime.throwIfAborted();
    completed=true;
