@@ -41,13 +41,13 @@ test('unavailable runtime and existing project eligibility prevent extended rout
 test('guarded dialog traverses registered IPC preparation start cancellation and repeat export',async()=>{
  const event={},handlers=new Map<string,Function>();let runs=0,releases=0,abort:AbortController|undefined;
  const authenticate=(e:unknown)=>{if(e!==event)throw Error('Unauthorized');};
- const p=preparationModule.createGuardedPreparation({authenticate,window:{},dialog:{async showSaveDialog(_window:unknown,options:{defaultPath:string}){return {canceled:false,filePath:'/tmp/'+options.defaultPath};}},runtime:{publish(){return 'revision';},begin(){return {id:'session-'+(runs+1),async run(){runs++;if(abort){abort.abort();throw Error('Cancelled');}return {saved:true};}};},async cancel(){releases++;}}});
+ const p=preparationModule.createGuardedPreparation({authenticate,window:{},dialog:{async showSaveDialog(_window:unknown,options:{defaultPath:string}){return {canceled:false,filePath:'/tmp/'+options.defaultPath};}},runtime:{publish(){return 'revision';},begin(){return {id:'session-'+(runs+1),async run(){runs++;if(abort){abort.abort();throw new DOMException('Cancelled','AbortError');}return {saved:true};}};},async cancel(){releases++;}}});
  ipcModule.registerGuardedPreparationIpc({ipcMain:{handle(name:string,fn:Function){handlers.set(name,fn);}},authenticate,getBinding:()=>PromiseBinding});
  const PromiseBinding=Promise.resolve(p);
  const invoke=(name:string,...args:unknown[])=>handlers.get('guarded-export:'+name)!(event,...args);
  const channel={prepare:(text:string,request:unknown)=>invoke('prepare',text,request),start:(id:string)=>invoke('start',id),cancelPreparation:(id:string)=>invoke('cancel-preparation',id)};
  abort=new AbortController();
- await assert.rejects(guardedDialogExport(project(),'mp4',channel,abort.signal),/Cancelled/);
+ assert.equal(await guardedDialogExport(project(),'mp4',channel,abort.signal),false);
  abort=undefined;
  assert.equal(await guardedDialogExport(project(),'mov',channel,new AbortController().signal),true);
  assert.equal(runs,2);assert.equal(releases,2);
