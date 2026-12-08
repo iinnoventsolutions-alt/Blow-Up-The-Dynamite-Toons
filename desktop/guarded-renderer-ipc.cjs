@@ -5,7 +5,9 @@ const REQUEST='guarded-export:renderer-request',REPLY='guarded-export:renderer-r
 function createGuardedRendererIpc({ipcMain,window,pageURL,windowIsUsable,isPackaged,platform,developmentOptIn,timeoutMs=30000}={}){
  if(isPackaged!==false||platform!=='darwin'||developmentOptIn!==true)return Object.freeze({enabled:false,dispose(){}});
  if(!ipcMain||typeof ipcMain.on!=='function'||typeof ipcMain.removeListener!=='function'||typeof window?.webContents?.send!=='function'||typeof pageURL!=='string'||typeof windowIsUsable!=='function'||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>60000)throw TypeError('Invalid guarded IPC dependencies');
- let active=null,pending=null,disposed=false;
+ let active=null,pending=null,disposed=false,rendererGone=false;
+ // Called only by trusted main lifecycle events, never by renderer IPC.
+ function disconnect(){rendererGone=true;settle(Error('Guarded renderer disconnected'));}
  function settle(error,data){
   const p=pending;if(!p)return;
   pending=null;clearTimeout(p.timer);p.signal?.removeEventListener('abort',p.abort);
@@ -18,13 +20,13 @@ function createGuardedRendererIpc({ipcMain,window,pageURL,windowIsUsable,isPacka
  }
  ipcMain.on(REPLY,reply);
  async function createRenderer(snapshot,identity,signal){
-  if(disposed||active)throw Error('Guarded renderer unavailable');
+  if(disposed||rendererGone||active)throw Error('Guarded renderer unavailable');
   const {id,revision}=identity;
   if(typeof id!=='string'||!id||typeof revision!=='string'||!revision)throw TypeError('Invalid renderer identity');
   signal?.throwIfAborted();
   let closed=false,closing,opened=false,attempted=false;
   function request(kind,data,lifetime=signal){
-   if(disposed||pending||closed)throw Error('Guarded IPC unavailable');
+   if(disposed||rendererGone||pending||closed)throw Error('Guarded IPC unavailable');
    lifetime?.throwIfAborted();
    return new Promise((resolve,reject)=>{
     const token=randomUUID(),abort=()=>settle(lifetime.reason??Error('Export aborted'));
@@ -40,7 +42,7 @@ function createGuardedRendererIpc({ipcMain,window,pageURL,windowIsUsable,isPacka
    if(closing)return closing;
    settle(Error('Guarded renderer closing'));
    // Cleanup must be acknowledged even after the export signal is aborted.
-   closing=Promise.resolve().then(()=>attempted?request('close',null,new AbortController().signal):undefined).then(()=>{closed=true;active=null;}).finally(()=>{closing=null;});
+   closing=Promise.resolve().then(()=>attempted&&!rendererGone?request('close',null,new AbortController().signal):undefined).then(()=>{closed=true;active=null;}).finally(()=>{closing=null;});
    return closing;
   }
   const renderer=Object.freeze({frame(r){bound(r);return request('frame',{index:r.index});},async beginAudio(r){bound(r);if(!opened){attempted=true;await request('open',snapshot);opened=true;}return request('beginAudio',{totalFrames:r.totalFrames});},readAudio(r){bound(r);return request('readAudio',{startFrame:r.startFrame});},close});
@@ -52,6 +54,6 @@ function createGuardedRendererIpc({ipcMain,window,pageURL,windowIsUsable,isPacka
   await active?.close();
   disposed=true;ipcMain.removeListener(REPLY,reply);
  }
- return Object.freeze({enabled:true,createRenderer,dispose,stats:()=>Object.freeze({active:!!active,pending:!!pending,disposed})});
+ return Object.freeze({enabled:true,createRenderer,disconnect,dispose,stats:()=>Object.freeze({active:!!active,pending:!!pending,disposed})});
 }
 module.exports={createGuardedRendererIpc,REQUEST,REPLY};
