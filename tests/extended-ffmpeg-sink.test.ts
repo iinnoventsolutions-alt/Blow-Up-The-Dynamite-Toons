@@ -44,3 +44,34 @@ test('D3-C1 rejects WebM and mismatched capacity before spawn',async()=>{
  await assert.rejects(createExtendedFfmpegSink({geometry,format:'webm',audio}),/MP4\/MOV only/);
  await assert.rejects(createExtendedFfmpegSink({geometry:{...geometry,frameCount:3},format:'mp4',audio}),/Invalid staged audio plan/);
 });
+
+test('guarded operational ceiling rejects oversized or truncated output before artifact transfer',async()=>{
+ for(const mode of ['valid','oversized','truncated']){
+  const fixture=containerFixture(geometry,false);
+  const maxEncodedBytes=mode==='oversized'?fixture.length-1:fixture.length;
+  const audio={plan:planExtendedExport({...geometry,hasAudio:false}),staged:null,async dispose(){}};
+  let output:string|undefined;
+  const sink=await createExtendedFfmpegSink({geometry,format:'mp4',audio,maxEncodedBytes,selectEncoder:async()=>({binary:process.execPath}),spawnProcess:(binary:string,args:string[])=>{
+   assert.equal(args[args.indexOf('-fs')+1],String(maxEncodedBytes));
+   output=args.at(-1);
+   const data=mode==='truncated'?fixture.subarray(0,fixture.length-1):fixture;
+   return spawn(binary,['-e','const fs=require("node:fs");process.stdin.resume();process.stdin.on("end",()=>fs.writeFileSync(process.argv[1],Buffer.from(process.argv[2],"base64")));',output!,data.toString('base64')],{stdio:['pipe','ignore','pipe']});
+  }});
+  try{
+   await sink.writeFrame({index:0,pixels:new Uint8Array(16)});
+   await sink.writeFrame({index:1,pixels:new Uint8Array(16)});
+   if(mode==='valid')assert.equal((await sink.finish()).bytes,maxEncodedBytes);
+   else{
+    await assert.rejects(sink.finish());
+    await assert.rejects(sink.transferArtifact(),/unavailable/);
+   }
+  }finally{await sink.dispose();}
+  assert.ok(output);await assert.rejects(fs.stat(output!),{code:'ENOENT'});
+ }
+});
+test('encoded ceiling rejects invalid overrides before encoder selection',async()=>{
+ const audio={plan:planExtendedExport({...geometry,hasAudio:false}),staged:null,async dispose(){}};
+ for(const maxEncodedBytes of [0,-1,1.5,12*1024**3+1,Infinity]){
+  await assert.rejects(createExtendedFfmpegSink({geometry,format:'mp4',audio,maxEncodedBytes,selectEncoder:async()=>{assert.fail('Must not select encoder');}}),/Invalid encoded output ceiling/);
+ }
+});
