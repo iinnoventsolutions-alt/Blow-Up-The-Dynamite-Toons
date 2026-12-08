@@ -47,3 +47,26 @@ test('failed initialization does not poison later replacement recovery',async()=
  await q.retire(Promise.reject(Error('Initialization failed')));
  await q.recover();assert.equal(q.stats().pending,0);
 });
+
+test('retirement batch excludes replacement whose initialization awaits recovery',{timeout:2000},async()=>{
+ const q=recovery.createGuardedWindowRecovery();let unblock:()=>void=()=>{};const disposed:string[]=[];
+ const gate=new Promise<void>(resolve=>{unblock=resolve;});
+ const first=q.retire(Promise.resolve({async dispose(){await gate;disposed.push('first');}}));
+ await new Promise<void>(resolve=>setImmediate(resolve));
+ const replacement=q.recover().then(()=>({async dispose(){disposed.push('replacement');}}));
+ const second=q.retire(replacement);
+ unblock();
+ await Promise.all([first,second]);assert.deepEqual(disposed,['first','replacement']);assert.equal(q.stats().pending,0);
+});
+test('disconnect failure retains initialized runtime for retry',async()=>{
+ const q=recovery.createGuardedWindowRecovery();let disconnects=0,disposals=0;
+ await assert.rejects(q.retire(Promise.resolve({disconnect(){if(++disconnects===1)throw Error('Disconnect failed');},async dispose(){disposals++;}})),/Disconnect failed/);
+ assert.equal(q.stats().pending,1);assert.equal(disposals,0);
+ await q.recover();assert.equal(disconnects,2);assert.equal(disposals,1);assert.equal(q.stats().pending,0);
+});
+test('disconnect retry followed by disposal failure retains ownership without duplicate disconnect',async()=>{
+ const q=recovery.createGuardedWindowRecovery();let disconnects=0,disposals=0;
+ await assert.rejects(q.retire(Promise.resolve({disconnect(){if(++disconnects===1)throw Error('Disconnect failed');},async dispose(){if(++disposals===1)throw Error('Dispose failed');}})),/Disconnect failed/);
+ await assert.rejects(q.recover(),/Dispose failed/);assert.equal(q.stats().pending,1);
+ await Promise.all([q.recover(),q.recover()]);assert.equal(disconnects,2);assert.equal(disposals,2);assert.equal(q.stats().pending,0);
+});
