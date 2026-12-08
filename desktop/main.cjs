@@ -85,10 +85,23 @@ app.whenReady().then(async () => {
   ipcMain.on('app:renderer-ready', (event) => { trusted(event); publishExportCapabilities(); if (pendingAction) { const name = pendingAction; pendingAction = null; sendToWindow(win, 'app:action', name); } });
   const action = (name) => () => {
     if (windowIsUsable(win)) { sendToWindow(win, 'app:action', name); return; }
+    if (guardedQuit.pending()) return;
     pendingAction = name;
     createWindow();
   };
   const requestQuit = () => { quitRequested = true; if (windowIsUsable(win)) closeWindow(win); else app.quit(); };
+  const {createGuardedQuit}=require('./guarded-quit.cjs');
+  const guardedQuit=createGuardedQuit({
+    app,recovery:guardedRecovery,
+    enabled:()=>guardedRouteRequested({isPackaged:app.isPackaged,platform:process.platform,testExportOptIn:process.env.RFDR_ENABLE_PRODUCTION_EXPORT==='1',env:process.env}),
+    hasWindow:()=>!!win&&!win.isDestroyed(),
+    requestClose:()=>{quitRequested=true;if(win&&!win.isDestroyed())win.close();},
+    onFailure:error=>{
+      quitRequested=false;
+      console.error('[Guarded export] Quit cleanup failed:',error?.name??'Error');
+      dialog.showErrorBox('Unable to quit safely','Export cleanup is incomplete. Please try Quit again.');
+    }
+  });
   const menus = [];
   if (process.platform === 'darwin') menus.push({ label: metadata.name, submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { type: 'separator' }, { label: 'Quit', accelerator: 'Cmd+Q', click: requestQuit }] });
   menus.push({ label: 'File', submenu: [{ label: 'New Project', accelerator: 'CmdOrCtrl+N', click: action('new') }, { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: action('open') }, { type: 'separator' }, { label: 'Save', accelerator: 'CmdOrCtrl+S', click: action('save') }, { label: 'Save As…', accelerator: 'CmdOrCtrl+Shift+S', click: action('save-as') }, { type: 'separator' }, { label: 'Export PDF…', click: action('export-pdf') }, { type: 'separator' }, { label: 'Close', click: () => closeWindow(win) }] });
@@ -170,6 +183,6 @@ app.whenReady().then(async () => {
     void thisWindow.loadFile(pagePath);
   }
   createWindow();
-  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) { currentPath = null; dirty = false; createWindow(); } });
+  app.on('activate', () => { if (!guardedQuit.pending() && BrowserWindow.getAllWindows().length === 0) { currentPath = null; dirty = false; createWindow(); } });
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
