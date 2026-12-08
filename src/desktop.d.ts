@@ -4,6 +4,7 @@ declare global {
   interface Window {
     desktop?: {
       guardedExport?: {
+        onRoute(callback:(enabled:boolean)=>void):()=>void;
         prepare(text:string,request:{projectId:string;width:number;height:number;fps:number;outputName:string;format:'mp4'|'mov'}):Promise<{id:string}|null>;
         start(id:string):Promise<unknown>;
         cancelPreparation(id:string):Promise<void>;
