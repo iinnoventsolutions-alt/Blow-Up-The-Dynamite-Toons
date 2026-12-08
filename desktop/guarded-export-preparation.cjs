@@ -6,7 +6,6 @@ function createGuardedPreparation({runtime,dialog,window,authenticate}){
  async function prepare(event,text,request){
   authenticate(event);
   if(closed||pending||prepared||running||cancelling)throw Error('Export preparation unavailable');
-  lastReleased=null;
   const input=validateExportRequest(request,{allowMp4Mov:true});
   if(!['mp4','mov'].includes(input.format))throw Error('Extended format required');
   pending=true;
@@ -32,14 +31,14 @@ function createGuardedPreparation({runtime,dialog,window,authenticate}){
  }
  async function cancel(event,id){
   authenticate(event);
-  if(!closed&&!prepared&&lastReleased===id)return;
+  if(!closed&&lastReleased===id&&prepared?.id!==id)return;
   if(closed||!prepared||prepared.id!==id)throw Error('Unknown preparation');
   await release(event,id);
-  if(!running){lastReleased=id;prepared=null;}
+  if(!running&&prepared?.id===id){lastReleased=id;prepared=null;}
  }
  async function start(event,id){
   authenticate(event);
-  if(closed||running||cancelling||!prepared||prepared.id!==id)throw Error('Unknown preparation');
+  if(closed||started||running||cancelling||!prepared||prepared.id!==id)throw Error('Unknown preparation');
   const session=prepared;running=true;started=true;
   try{
    let result, failure, failed=false;
