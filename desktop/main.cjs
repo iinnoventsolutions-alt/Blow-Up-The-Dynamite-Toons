@@ -112,8 +112,9 @@ app.whenReady().then(async () => {
     const isolatedExportRuntime = exportOptIn
       ? createIsolatedElectronExportHarness({ipcMain, window: thisWindow, pageURL, windowIsUsable, registry: exportProjects, resourcesPath: process.resourcesPath, dialog, formatPolicy, enabled: true})
       : createIsolatedExportRuntime({ipcMain, window: thisWindow, pageURL, windowIsUsable});
-    // Separate opt-in for the new guarded route; no start handler or capability changes yet.
-    const guardedRuntime = guardedCleanup.then(() => windowIsUsable(thisWindow) ? createGuardedWindowExport({ipcMain,window:thisWindow,pageURL,windowIsUsable,isPackaged:app.isPackaged,platform:process.platform,developmentOptIn:testExportOptIn && process.env.V1124_ENABLE_MP4_MOV==='1' && process.env.V1124_ENABLE_GUARDED_EXPORT==='1',capabilities:formatPolicy.capabilities,resourcesPath:process.resourcesPath}) : {enabled:false,dispose:async()=>{}});
+    // Separate opt-in for the guarded route; legacy developer WebM remains independent.
+    const guardedRequested = !app.isPackaged && process.platform==='darwin' && testExportOptIn && process.env.V1124_ENABLE_MP4_MOV==='1' && process.env.V1124_ENABLE_GUARDED_EXPORT==='1';
+    const guardedRuntime = guardedCleanup.then(() => windowIsUsable(thisWindow) ? createGuardedWindowExport({ipcMain,window:thisWindow,pageURL,windowIsUsable,isPackaged:app.isPackaged,platform:process.platform,developmentOptIn:guardedRequested,capabilities:formatPolicy.capabilities,resourcesPath:process.resourcesPath}) : {enabled:false,dispose:async()=>{}});
     const preparationBinding = guardedRuntime.then(runtime => runtime.enabled && windowIsUsable(thisWindow) ? createGuardedPreparation({runtime,dialog,window:thisWindow,authenticate:event=>assertTrustedSender(event,thisWindow,pageURL,windowIsUsable)}) : null);
     guardedPreparation = preparationBinding;
     void preparationBinding.catch(() => {});
@@ -130,7 +131,15 @@ app.whenReady().then(async () => {
       // Legacy developer control visibility is separate from production runtime readiness.
       if (windowIsUsable(thisWindow)) {
         thisWindow.webContents.send('isolated-export:available', exportOptIn && testExportOptIn);
-        thisWindow.webContents.send('isolated-export:capabilities', {webm:true,mp4:exportOptIn && formatPolicy.capabilities.mp4,mov:exportOptIn && formatPolicy.capabilities.mov});
+        void preparationBinding.then(preparation => {
+          if (guardedPreparation !== preparationBinding || !windowIsUsable(thisWindow)) return;
+          thisWindow.webContents.send('guarded-export:route', Boolean(guardedRequested));
+          thisWindow.webContents.send('isolated-export:capabilities', {webm:true,mp4:exportOptIn && formatPolicy.capabilities.mp4 && (!guardedRequested || !!preparation),mov:exportOptIn && formatPolicy.capabilities.mov && (!guardedRequested || !!preparation)});
+        }).catch(() => {
+          if (guardedPreparation !== preparationBinding || !windowIsUsable(thisWindow)) return;
+          thisWindow.webContents.send('guarded-export:route', Boolean(guardedRequested));
+          thisWindow.webContents.send('isolated-export:capabilities', {webm:true,mp4:false,mov:false});
+        });
       }
     };
     thisWindow.webContents.on('did-finish-load', publishExportCapabilities);
