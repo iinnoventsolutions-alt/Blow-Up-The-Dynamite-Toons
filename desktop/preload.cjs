@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld('desktop', {
   }),
   // Fixed channels only; inert until the guarded main adapter is explicitly registered.
   guardedExport: Object.freeze({
+    onRoute: callback => { const listener = (_event, enabled) => callback(enabled === true); ipcRenderer.on('guarded-export:route', listener); return () => ipcRenderer.removeListener('guarded-export:route', listener); },
     onRequest: callback => {
       if (typeof callback !== 'function') throw new TypeError('Guarded export callback required');
       const listener = (_event, request) => callback(request);
