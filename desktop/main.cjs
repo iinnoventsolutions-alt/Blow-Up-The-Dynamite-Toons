@@ -99,7 +99,6 @@ app.whenReady().then(async () => {
     win = new BrowserWindow({ width: 1500, height: 1000, minWidth: 1100, minHeight: 740, backgroundColor: '#101821', title: metadata.name, icon: path.join(__dirname, '../dist/innovent-icon.png'), webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (event) => event.preventDefault());
-    win.loadFile(pagePath);
     const thisWindow = win;
     // Production exports activate only with a verified, bundled macOS encoder.
     // Developer test mode remains opt-in and cannot bypass packaged runtime validation.
@@ -116,41 +115,25 @@ app.whenReady().then(async () => {
       : createIsolatedExportRuntime({ipcMain, window: thisWindow, pageURL, windowIsUsable});
     // Separate opt-in for the guarded route; legacy developer WebM remains independent.
     const guardedRequested = guardedRouteRequested({isPackaged:app.isPackaged,platform:process.platform,testExportOptIn,env:process.env});
-    const guardedRuntime = guardedRecovery.recover().then(() => windowIsUsable(thisWindow) ? createGuardedWindowExport({ipcMain,window:thisWindow,pageURL,windowIsUsable,isPackaged:app.isPackaged,platform:process.platform,developmentOptIn:guardedRequested,capabilities:formatPolicy.capabilities,resourcesPath:process.resourcesPath}) : {enabled:false,dispose:async()=>{}});
-    const preparationBinding = guardedRuntime.then(runtime => runtime.enabled && windowIsUsable(thisWindow) ? createGuardedPreparation({runtime,dialog,window:thisWindow,authenticate:event=>assertTrustedSender(event,thisWindow,pageURL,windowIsUsable)}) : null);
-    guardedPreparation = preparationBinding;
-    void preparationBinding.catch(() => {});
-    let guardedRetired=false;
-    const retireGuarded=()=>{
-      if(guardedRetired)return;
-      guardedRetired=true;
-      if (guardedPreparation === preparationBinding) guardedPreparation = null;
-      void preparationBinding.then(preparation => preparation?.close()).catch(() => {});
-      void guardedRecovery.retire(guardedRuntime).catch(error=>console.error('[Guarded export] Window cleanup failed:',error?.name??'Error'));
-    };
-    thisWindow.on('closed',retireGuarded);
-    thisWindow.webContents.on('render-process-gone',retireGuarded);
-    void guardedRuntime.catch(error => console.error('[Guarded export] Initialization failed:', error?.name ?? 'Error'));
-
+    const {createGuardedDocumentLifecycle}=require('./guarded-document-lifecycle.cjs');
+    const lifecycle=createGuardedDocumentLifecycle({
+      window:thisWindow,recovery:guardedRecovery,
+      createRuntime:live=>createGuardedWindowExport({ipcMain,window:thisWindow,pageURL,windowIsUsable:w=>live()&&windowIsUsable(w),isPackaged:app.isPackaged,platform:process.platform,developmentOptIn:guardedRequested,capabilities:formatPolicy.capabilities,resourcesPath:process.resourcesPath}),
+      createPreparation:(runtime,live)=>createGuardedPreparation({runtime,dialog,window:thisWindow,authenticate:event=>assertTrustedSender(event,thisWindow,pageURL,w=>live()&&windowIsUsable(w))}),
+      onBinding:binding=>{if(win===thisWindow)guardedPreparation=binding;},
+      onError:error=>console.error('[Guarded export] Document lifecycle failed:',error?.name??'Error')
+    });
     publishExportCapabilities = () => {
-      // Legacy developer control visibility is separate from production runtime readiness.
-      if (windowIsUsable(thisWindow)) {
-        thisWindow.webContents.send('isolated-export:available', exportOptIn && testExportOptIn);
-        if(guardedRetired){
-          thisWindow.webContents.send('guarded-export:route', Boolean(guardedRequested));
-          thisWindow.webContents.send('isolated-export:capabilities', guardedRouteCapabilities({requested:guardedRequested,ready:false,exportOptIn,capabilities:formatPolicy.capabilities}));
-          return;
-        }
-        void preparationBinding.then(preparation => {
-          if (guardedPreparation !== preparationBinding || !windowIsUsable(thisWindow)) return;
-          thisWindow.webContents.send('guarded-export:route', Boolean(guardedRequested));
-          thisWindow.webContents.send('isolated-export:capabilities', guardedRouteCapabilities({requested:guardedRequested,ready:!!preparation,exportOptIn,capabilities:formatPolicy.capabilities}));
-        }).catch(() => {
-          if (guardedPreparation !== preparationBinding || !windowIsUsable(thisWindow)) return;
-          thisWindow.webContents.send('guarded-export:route', Boolean(guardedRequested));
-          thisWindow.webContents.send('isolated-export:capabilities', {webm:true,mp4:false,mov:false});
-        });
-      }
+      if (!windowIsUsable(thisWindow)||win!==thisWindow) return;
+      thisWindow.webContents.send('isolated-export:available', exportOptIn && testExportOptIn);
+      thisWindow.webContents.send('guarded-export:route', Boolean(guardedRequested));
+      const binding=lifecycle.binding();
+      const publish=ready=>{
+        if(win!==thisWindow||!windowIsUsable(thisWindow)||binding!==lifecycle.binding())return;
+        thisWindow.webContents.send('isolated-export:capabilities',guardedRouteCapabilities({requested:guardedRequested,ready,exportOptIn,capabilities:formatPolicy.capabilities}));
+      };
+      publish(false);
+      if(binding)void binding.then(preparation=>publish(!!preparation)).catch(()=>publish(false));
     };
     thisWindow.webContents.on('did-finish-load', publishExportCapabilities);
     thisWindow.on('closed', () => { void isolatedExportRuntime.dispose().catch(error => console.error('[Export] Window cleanup failed:', error?.name ?? 'Error')); });
@@ -184,6 +167,7 @@ app.whenReady().then(async () => {
         }
       })();
     });
+    void thisWindow.loadFile(pagePath);
   }
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) { currentPath = null; dirty = false; createWindow(); } });
