@@ -10,6 +10,11 @@ const { createIsolatedExportRuntime } = require('./isolated-export-runtime.cjs')
 const { createTrustedProjectRegistry } = require('./isolated-export-project-registry.cjs');
 const { createIsolatedElectronExportHarness } = require('./isolated-electron-export-harness.cjs');
 const { packagedEncoder } = require('./isolated-ffmpeg.cjs');
+const { createExportFormatPolicy } = require('./isolated-export-format-policy.cjs');
+const {guardedRouteRequested,guardedRouteCapabilities}=require('./guarded-route-policy.cjs');
+const { createGuardedWindowExport } = require('./guarded-window-export.cjs');
+const { createGuardedPreparation } = require('./guarded-export-preparation.cjs');
+const { registerGuardedPreparationIpc } = require('./guarded-preparation-ipc.cjs');
 const metadata = require('../src/build-info.json');
 const previousDataDirectory = app.getPath('userData');
 // Preserve packaged recovery/preferences across the display-name correction.
@@ -37,6 +42,11 @@ async function remember(filePath) {
 }
 async function openPath(filePath) { const text = await readProject(filePath); const {parseProject} = await import('../src/project-format.js'); exportProjects.clear(); exportProjects.publish(parseProject(text)); currentPath = filePath; await remember(filePath); return { text, name: path.basename(filePath) }; }
 app.whenReady().then(async () => {
+  // Packaged MP4/MOV is eligible only after the bundled 7.1.5 runtime passes its independent capability probe.
+  const mp4MovEligible=process.platform==='darwin' && (app.isPackaged || (process.env.RFDR_ENABLE_PRODUCTION_EXPORT==='1' && process.env.V1124_ENABLE_MP4_MOV==='1'));
+  const formatPolicy = await createExportFormatPolicy({resourcesPath:process.resourcesPath,enableMp4Mov:mp4MovEligible});
+  // Keep the legacy WebM harness independent; never register experimental MP4/MOV as a packaged fallback.
+  const legacyFormatPolicy=app.isPackaged?await createExportFormatPolicy({resourcesPath:process.resourcesPath}):formatPolicy;
   try { const list = JSON.parse(await fs.readFile(dataPath('recent.json'), 'utf8')); if (Array.isArray(list)) recentFiles = list.filter(f => typeof f.id === 'string' && typeof f.path === 'string' && typeof f.name === 'string').slice(0, 12); } catch {}
   handle('project:recent', () => recentFiles.map(({ id, name }) => ({ id, name })));
   // Only clear the recent-file index; never unlink user project files or recovery.
@@ -70,24 +80,43 @@ app.whenReady().then(async () => {
   ipcMain.on('project:dirty', (event, value) => { trusted(event); if (typeof value === 'boolean') dirty = value; });
   ipcMain.on('project:close-after-save', (event) => { trusted(event); if (!dirty) closeWindow(win); });
   ipcMain.on('project:cancel-close', (event) => { trusted(event); quitRequested = false; });
-  ipcMain.on('app:renderer-ready', (event) => { trusted(event); if (pendingAction) { const name = pendingAction; pendingAction = null; sendToWindow(win, 'app:action', name); } });
+  let guardedPreparation = null;
+  const {createGuardedWindowRecovery}=require('./guarded-window-recovery.cjs');
+  const guardedRecovery=createGuardedWindowRecovery();
+  registerGuardedPreparationIpc({ipcMain,authenticate:trusted,getBinding:()=>guardedPreparation});
+  let publishExportCapabilities = () => {};
+  ipcMain.on('app:renderer-ready', (event) => { trusted(event); publishExportCapabilities(); if (pendingAction) { const name = pendingAction; pendingAction = null; sendToWindow(win, 'app:action', name); } });
   const action = (name) => () => {
     if (windowIsUsable(win)) { sendToWindow(win, 'app:action', name); return; }
+    if (guardedQuit.pending()) return;
     pendingAction = name;
     createWindow();
   };
   const requestQuit = () => { quitRequested = true; if (windowIsUsable(win)) closeWindow(win); else app.quit(); };
+  const {createGuardedQuit}=require('./guarded-quit.cjs');
+  const guardedQuit=createGuardedQuit({
+    app,recovery:guardedRecovery,
+    enabled:()=>guardedRouteRequested({isPackaged:app.isPackaged,platform:process.platform,testExportOptIn:process.env.RFDR_ENABLE_PRODUCTION_EXPORT==='1',env:process.env}) && formatPolicy.capabilities.mp4 && formatPolicy.capabilities.mov,
+    hasWindow:()=>!!win&&!win.isDestroyed(),
+    requestClose:()=>{quitRequested=true;if(win&&!win.isDestroyed())win.close();},
+    onFailure:error=>{
+      quitRequested=false;
+      console.error('[Guarded export] Quit cleanup failed:',error?.name??'Error');
+      dialog.showErrorBox('Unable to quit safely','Export cleanup is incomplete. Please try Quit again.');
+    }
+  });
   const menus = [];
   if (process.platform === 'darwin') menus.push({ label: metadata.name, submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { type: 'separator' }, { label: 'Quit', accelerator: 'Cmd+Q', click: requestQuit }] });
   menus.push({ label: 'File', submenu: [{ label: 'New Project', accelerator: 'CmdOrCtrl+N', click: action('new') }, { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: action('open') }, { type: 'separator' }, { label: 'Save', accelerator: 'CmdOrCtrl+S', click: action('save') }, { label: 'Save As…', accelerator: 'CmdOrCtrl+Shift+S', click: action('save-as') }, { type: 'separator' }, { label: 'Export PDF…', click: action('export-pdf') }, { type: 'separator' }, { label: 'Close', click: () => closeWindow(win) }] });
   menus.push({ label: 'Edit', submenu: [{ label: 'Undo', accelerator: 'CmdOrCtrl+Z', click: action('undo') }, { label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', click: action('redo') }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }, { type: 'separator' }, { label: 'Preferences…', click: action('preferences') }] });
-  menus.push({ label: 'View', submenu: [{ role: 'togglefullscreen' }, { type: 'separator' }, { label: 'Performance Diagnostics', accelerator: 'CmdOrCtrl+Shift+I', click: action('performance-diagnostics') }] });
+  const {createGuardedReloadMenu}=require('./guarded-reload.cjs');
+  const reloadMenu=createGuardedReloadMenu({app,platform:process.platform,env:process.env,getWindow:()=>win,canReload:()=>!dirty&&!closePrompt&&!quitRequested&&!guardedQuit.pending(),pageURL});
+  menus.push({ label: 'View', submenu: [{ role: 'togglefullscreen' }, { type: 'separator' }, { label: 'Performance Diagnostics', accelerator: 'CmdOrCtrl+Shift+I', click: action('performance-diagnostics') }, ...reloadMenu] });
   Menu.setApplicationMenu(Menu.buildFromTemplate(menus));
   function createWindow() {
     win = new BrowserWindow({ width: 1500, height: 1000, minWidth: 1100, minHeight: 740, backgroundColor: '#101821', title: metadata.name, icon: path.join(__dirname, '../dist/innovent-icon.png'), webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (event) => event.preventDefault());
-    win.loadFile(pagePath);
     const thisWindow = win;
     // Production exports activate only with a verified, bundled macOS encoder.
     // Developer test mode remains opt-in and cannot bypass packaged runtime validation.
@@ -98,14 +127,36 @@ app.whenReady().then(async () => {
       try { packagedEncoder(process.resourcesPath); productionExportReady = true; }
       catch (error) { console.error('[R1.2] Bundled FFmpeg unavailable:', error.message); }
     }
-    const exportOptIn = app.isPackaged ? productionExportReady : testExportOptIn;
-    const isolatedExportRuntime = exportOptIn
-      ? createIsolatedElectronExportHarness({ipcMain, window: thisWindow, pageURL, windowIsUsable, registry: exportProjects, resourcesPath: process.resourcesPath, dialog, enabled: true})
+    const legacyExportOptIn = app.isPackaged ? productionExportReady : testExportOptIn;
+    const guardedProductionAuthorized = app.isPackaged && formatPolicy.capabilities.mp4 && formatPolicy.capabilities.mov;
+    const exportOptIn = app.isPackaged ? guardedProductionAuthorized : testExportOptIn;
+    const isolatedExportRuntime = legacyExportOptIn
+      ? createIsolatedElectronExportHarness({ipcMain, window: thisWindow, pageURL, windowIsUsable, registry: exportProjects, resourcesPath: process.resourcesPath, dialog, formatPolicy:legacyFormatPolicy, enabled: true})
       : createIsolatedExportRuntime({ipcMain, window: thisWindow, pageURL, windowIsUsable});
-    thisWindow.webContents.on('did-finish-load', () => {
-      if (exportOptIn && windowIsUsable(thisWindow)) thisWindow.webContents.send('isolated-export:available', true);
+    // Separate opt-in for the guarded route; legacy developer WebM remains independent.
+    const guardedRequested = guardedRouteRequested({isPackaged:app.isPackaged,platform:process.platform,testExportOptIn,env:process.env});
+    const {createGuardedDocumentLifecycle}=require('./guarded-document-lifecycle.cjs');
+    const lifecycle=createGuardedDocumentLifecycle({
+      window:thisWindow,recovery:guardedRecovery,
+      createRuntime:live=>createGuardedWindowExport({ipcMain,window:thisWindow,pageURL,windowIsUsable:w=>live()&&windowIsUsable(w),isPackaged:app.isPackaged,platform:process.platform,developmentOptIn:guardedRequested,productionAuthorized:guardedProductionAuthorized,capabilities:formatPolicy.capabilities,resourcesPath:process.resourcesPath}),
+      createPreparation:(runtime,live)=>createGuardedPreparation({runtime,dialog,window:thisWindow,authenticate:event=>assertTrustedSender(event,thisWindow,pageURL,w=>live()&&windowIsUsable(w))}),
+      onBinding:binding=>{if(win===thisWindow)guardedPreparation=binding;},
+      onError:error=>console.error('[Guarded export] Document lifecycle failed:',error?.name??'Error')
     });
-    thisWindow.on('closed', () => { void isolatedExportRuntime.dispose().catch(() => {}); });
+    publishExportCapabilities = () => {
+      if (!windowIsUsable(thisWindow)||win!==thisWindow) return;
+      thisWindow.webContents.send('isolated-export:available', legacyExportOptIn && testExportOptIn);
+      thisWindow.webContents.send('guarded-export:route', Boolean(guardedRequested));
+      const binding=lifecycle.binding();
+      const publish=ready=>{
+        if(win!==thisWindow||!windowIsUsable(thisWindow)||binding!==lifecycle.binding())return;
+        thisWindow.webContents.send('isolated-export:capabilities',guardedRouteCapabilities({requested:guardedRequested,ready,exportOptIn,capabilities:formatPolicy.capabilities}));
+      };
+      publish(false);
+      if(binding)void binding.then(preparation=>publish(!!preparation)).catch(()=>publish(false));
+    };
+    thisWindow.webContents.on('did-finish-load', publishExportCapabilities);
+    thisWindow.on('closed', () => { void isolatedExportRuntime.dispose().catch(error => console.error('[Export] Window cleanup failed:', error?.name ?? 'Error')); });
     thisWindow.on('closed', () => {
       if (win === thisWindow) win = null;
       closePrompt = false;
@@ -136,8 +187,9 @@ app.whenReady().then(async () => {
         }
       })();
     });
+    void thisWindow.loadFile(pagePath);
   }
   createWindow();
-  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) { currentPath = null; dirty = false; createWindow(); } });
+  app.on('activate', () => { if (!guardedQuit.pending() && BrowserWindow.getAllWindows().length === 0) { currentPath = null; dirty = false; createWindow(); } });
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

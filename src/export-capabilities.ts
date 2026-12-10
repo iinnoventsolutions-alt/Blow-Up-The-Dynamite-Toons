@@ -21,3 +21,21 @@ export function exportProfile(project:Pick<Project,'width'|'height'|'fps'|'scene
   desktopEncodedMaxBytes:DESKTOP_ENCODED_OUTPUT_MAX_BYTES
  };
 }
+
+export type ExportFormat='webm'|'mp4'|'mov';
+export type ExportCapabilities=Record<ExportFormat,boolean>;
+export const EXTENDED_EXPORT_MAX_SECONDS=600;
+export const EXTENDED_EXPORT_MAX_FRAMES=100000;
+export function extendedExportProfile(project:Pick<Project,'width'|'height'|'fps'|'scenes'>){
+ const profile=exportProfile(project);
+ const scale=Math.min(1,EXPORT_LONGEST_EDGE/Math.max(project.width,project.height));
+ const outputWidth=Math.floor(project.width*scale/2)*2,outputHeight=Math.floor(project.height*scale/2)*2;
+ const reason=outputWidth<2||outputHeight<2?'Unsupported output dimensions':profile.frames<1?'No frames to export':profile.seconds>EXTENDED_EXPORT_MAX_SECONDS?'Duration limit exceeded':profile.frames>EXTENDED_EXPORT_MAX_FRAMES?'Frame limit exceeded':null;
+ return {...profile,outputWidth,outputHeight,eligible:reason===null,reason};
+}
+
+export function exportFormatStatus(format:ExportFormat,capabilities:ExportCapabilities,project:Pick<Project,'width'|'height'|'fps'|'scenes'>){
+ if(!capabilities[format])return {available:false,label:'Not yet available — encoding runtime unavailable'};
+ const reason=format==='webm'?null:extendedExportProfile(project).reason;
+ return {available:reason===null,label:reason??'Available'};
+}
