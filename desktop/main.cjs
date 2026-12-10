@@ -42,8 +42,11 @@ async function remember(filePath) {
 }
 async function openPath(filePath) { const text = await readProject(filePath); const {parseProject} = await import('../src/project-format.js'); exportProjects.clear(); exportProjects.publish(parseProject(text)); currentPath = filePath; await remember(filePath); return { text, name: path.basename(filePath) }; }
 app.whenReady().then(async () => {
-  // Extended formats require a separate explicit, unpackaged development opt-in.
-  const formatPolicy = await createExportFormatPolicy({resourcesPath:process.resourcesPath,enableMp4Mov:!app.isPackaged && process.platform==='darwin' && process.env.RFDR_ENABLE_PRODUCTION_EXPORT==='1' && process.env.V1124_ENABLE_MP4_MOV==='1'});
+  // Packaged MP4/MOV is eligible only after the bundled 7.1.5 runtime passes its independent capability probe.
+  const mp4MovEligible=process.platform==='darwin' && (app.isPackaged || (process.env.RFDR_ENABLE_PRODUCTION_EXPORT==='1' && process.env.V1124_ENABLE_MP4_MOV==='1'));
+  const formatPolicy = await createExportFormatPolicy({resourcesPath:process.resourcesPath,enableMp4Mov:mp4MovEligible});
+  // Keep the legacy WebM harness independent; never register experimental MP4/MOV as a packaged fallback.
+  const legacyFormatPolicy=app.isPackaged?await createExportFormatPolicy({resourcesPath:process.resourcesPath}):formatPolicy;
   try { const list = JSON.parse(await fs.readFile(dataPath('recent.json'), 'utf8')); if (Array.isArray(list)) recentFiles = list.filter(f => typeof f.id === 'string' && typeof f.path === 'string' && typeof f.name === 'string').slice(0, 12); } catch {}
   handle('project:recent', () => recentFiles.map(({ id, name }) => ({ id, name })));
   // Only clear the recent-file index; never unlink user project files or recovery.
@@ -93,7 +96,7 @@ app.whenReady().then(async () => {
   const {createGuardedQuit}=require('./guarded-quit.cjs');
   const guardedQuit=createGuardedQuit({
     app,recovery:guardedRecovery,
-    enabled:()=>guardedRouteRequested({isPackaged:app.isPackaged,platform:process.platform,testExportOptIn:process.env.RFDR_ENABLE_PRODUCTION_EXPORT==='1',env:process.env}),
+    enabled:()=>guardedRouteRequested({isPackaged:app.isPackaged,platform:process.platform,testExportOptIn:process.env.RFDR_ENABLE_PRODUCTION_EXPORT==='1',env:process.env}) && formatPolicy.capabilities.mp4 && formatPolicy.capabilities.mov,
     hasWindow:()=>!!win&&!win.isDestroyed(),
     requestClose:()=>{quitRequested=true;if(win&&!win.isDestroyed())win.close();},
     onFailure:error=>{
@@ -124,23 +127,25 @@ app.whenReady().then(async () => {
       try { packagedEncoder(process.resourcesPath); productionExportReady = true; }
       catch (error) { console.error('[R1.2] Bundled FFmpeg unavailable:', error.message); }
     }
-    const exportOptIn = app.isPackaged ? productionExportReady : testExportOptIn;
-    const isolatedExportRuntime = exportOptIn
-      ? createIsolatedElectronExportHarness({ipcMain, window: thisWindow, pageURL, windowIsUsable, registry: exportProjects, resourcesPath: process.resourcesPath, dialog, formatPolicy, enabled: true})
+    const legacyExportOptIn = app.isPackaged ? productionExportReady : testExportOptIn;
+    const guardedProductionAuthorized = app.isPackaged && formatPolicy.capabilities.mp4 && formatPolicy.capabilities.mov;
+    const exportOptIn = app.isPackaged ? guardedProductionAuthorized : testExportOptIn;
+    const isolatedExportRuntime = legacyExportOptIn
+      ? createIsolatedElectronExportHarness({ipcMain, window: thisWindow, pageURL, windowIsUsable, registry: exportProjects, resourcesPath: process.resourcesPath, dialog, formatPolicy:legacyFormatPolicy, enabled: true})
       : createIsolatedExportRuntime({ipcMain, window: thisWindow, pageURL, windowIsUsable});
     // Separate opt-in for the guarded route; legacy developer WebM remains independent.
     const guardedRequested = guardedRouteRequested({isPackaged:app.isPackaged,platform:process.platform,testExportOptIn,env:process.env});
     const {createGuardedDocumentLifecycle}=require('./guarded-document-lifecycle.cjs');
     const lifecycle=createGuardedDocumentLifecycle({
       window:thisWindow,recovery:guardedRecovery,
-      createRuntime:live=>createGuardedWindowExport({ipcMain,window:thisWindow,pageURL,windowIsUsable:w=>live()&&windowIsUsable(w),isPackaged:app.isPackaged,platform:process.platform,developmentOptIn:guardedRequested,capabilities:formatPolicy.capabilities,resourcesPath:process.resourcesPath}),
+      createRuntime:live=>createGuardedWindowExport({ipcMain,window:thisWindow,pageURL,windowIsUsable:w=>live()&&windowIsUsable(w),isPackaged:app.isPackaged,platform:process.platform,developmentOptIn:guardedRequested,productionAuthorized:guardedProductionAuthorized,capabilities:formatPolicy.capabilities,resourcesPath:process.resourcesPath}),
       createPreparation:(runtime,live)=>createGuardedPreparation({runtime,dialog,window:thisWindow,authenticate:event=>assertTrustedSender(event,thisWindow,pageURL,w=>live()&&windowIsUsable(w))}),
       onBinding:binding=>{if(win===thisWindow)guardedPreparation=binding;},
       onError:error=>console.error('[Guarded export] Document lifecycle failed:',error?.name??'Error')
     });
     publishExportCapabilities = () => {
       if (!windowIsUsable(thisWindow)||win!==thisWindow) return;
-      thisWindow.webContents.send('isolated-export:available', exportOptIn && testExportOptIn);
+      thisWindow.webContents.send('isolated-export:available', legacyExportOptIn && testExportOptIn);
       thisWindow.webContents.send('guarded-export:route', Boolean(guardedRequested));
       const binding=lifecycle.binding();
       const publish=ready=>{
