@@ -1,9 +1,10 @@
 /** C4-A: isolated authenticated renderer RPC; explicit registration only. */
 const {randomUUID}=require('node:crypto');
 const {assertTrustedSender}=require('./ipc-security.cjs');
+const {guardedExecutionAllowed}=require('./guarded-route-policy.cjs');
 const REQUEST='guarded-export:renderer-request',REPLY='guarded-export:renderer-reply';
-function createGuardedRendererIpc({ipcMain,window,pageURL,windowIsUsable,isPackaged,platform,developmentOptIn,timeoutMs=30000}={}){
- if(isPackaged!==false||platform!=='darwin'||developmentOptIn!==true)return Object.freeze({enabled:false,dispose(){}});
+function createGuardedRendererIpc({ipcMain,window,pageURL,windowIsUsable,isPackaged,platform,developmentOptIn,productionAuthorized,timeoutMs=30000}={}){
+ if(!guardedExecutionAllowed({isPackaged,platform,developmentOptIn,productionAuthorized}))return Object.freeze({enabled:false,dispose(){}});
  if(!ipcMain||typeof ipcMain.on!=='function'||typeof ipcMain.removeListener!=='function'||typeof window?.webContents?.send!=='function'||typeof pageURL!=='string'||typeof windowIsUsable!=='function'||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>60000)throw TypeError('Invalid guarded IPC dependencies');
  let active=null,pending=null,disposed=false,rendererGone=false;
  // Called only by trusted main lifecycle events, never by renderer IPC.
