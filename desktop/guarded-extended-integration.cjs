@@ -1,9 +1,10 @@
 // D8-D3-D6-C1: isolated integration contract; no IPC or production registration.
 const {randomUUID}=require('node:crypto');
 const {validateExportRequest}=require('./isolated-export-ipc-contract.cjs');
-function createGuardedIntegration({isPackaged,platform,developmentOptIn,capabilities,parseProject,inspectProject}={}){
+const {guardedExecutionAllowed}=require('./guarded-route-policy.cjs');
+function createGuardedIntegration({isPackaged,platform,developmentOptIn,productionAuthorized,capabilities,parseProject,inspectProject}={}){
  if(typeof parseProject!=='function'||typeof inspectProject!=='function')throw new TypeError('Trusted project authority required');
- const enabled=isPackaged===false&&platform==='darwin'&&developmentOptIn===true;
+ const enabled=guardedExecutionAllowed({isPackaged,platform,developmentOptIn,productionAuthorized});
  let active=null;
  const snapshots=new WeakMap();
  function publish(owner,text){
