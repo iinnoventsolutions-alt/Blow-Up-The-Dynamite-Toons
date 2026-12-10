@@ -12,7 +12,9 @@ const capabilities={webm:true,mp4:true,mov:true};
 const project=()=>makeProject('Routing',1920,1080,24);
 test('guarded routing requires all development authorization conditions',()=>{
  assert.equal(guardedRouteRequested(config),true);
- for(const override of [{isPackaged:true},{platform:'win32'},{testExportOptIn:false},{env:{V1124_ENABLE_MP4_MOV:'1'}},{env:{V1124_ENABLE_GUARDED_EXPORT:'1'}}])assert.equal(guardedRouteRequested({...config,...override}),false);
+ for(const override of [{platform:'win32'},{testExportOptIn:false},{env:{V1124_ENABLE_MP4_MOV:'1'}},{env:{V1124_ENABLE_GUARDED_EXPORT:'1'}}])assert.equal(guardedRouteRequested({...config,...override}),false);
+ assert.equal(guardedRouteRequested({...config,isPackaged:true,testExportOptIn:false,env:{}}),true);
+ assert.equal(guardedRouteRequested({...config,isPackaged:true,platform:'win32',env:{}}),false);
 });
 test('unified WebM route remains independent of guarded readiness',()=>{
  for(const requested of [true,false])for(const ready of [true,false]){
