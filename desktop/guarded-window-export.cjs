@@ -3,13 +3,14 @@ const {assertTrustedSender}=require('./ipc-security.cjs');
 const {createGuardedIntegration}=require('./guarded-extended-integration.cjs');
 const {createGuardedRendererIpc}=require('./guarded-renderer-ipc.cjs');
 const {createGuardedDelivery}=require('./guarded-delivery.cjs');
-async function createGuardedWindowExport({ipcMain,window,pageURL,windowIsUsable,isPackaged,platform,developmentOptIn,capabilities,resourcesPath}={}){
- if(isPackaged!==false||platform!=='darwin'||developmentOptIn!==true)return Object.freeze({enabled:false,dispose:async()=>{}});
+const {guardedExecutionAllowed}=require('./guarded-route-policy.cjs');
+async function createGuardedWindowExport({ipcMain,window,pageURL,windowIsUsable,isPackaged,platform,developmentOptIn,productionAuthorized,capabilities,resourcesPath}={}){
+ if(!guardedExecutionAllowed({isPackaged,platform,developmentOptIn,productionAuthorized}))return Object.freeze({enabled:false,dispose:async()=>{}});
  const {parseProject}=await import('../src/project-format.js');
- const authority=createGuardedIntegration({isPackaged,platform,developmentOptIn,capabilities:{...capabilities},parseProject,inspectProject(project){
+ const authority=createGuardedIntegration({isPackaged,platform,developmentOptIn,productionAuthorized,capabilities:{...capabilities},parseProject,inspectProject(project){
   return {id:project.id,width:project.width,height:project.height,fps:project.fps,frameCount:project.scenes.reduce((n,s)=>n+s.panels.reduce((a,p)=>a+p.duration,0),0)};
  }});
- const ipc=createGuardedRendererIpc({ipcMain,window,pageURL,windowIsUsable,isPackaged,platform,developmentOptIn});
+ const ipc=createGuardedRendererIpc({ipcMain,window,pageURL,windowIsUsable,isPackaged,platform,developmentOptIn,productionAuthorized});
  const owner=window.webContents;
  let active=null,closing=false,disposed=false,cleanup=null;
  function trusted(event){assertTrustedSender(event,window,pageURL,windowIsUsable);if(closing||disposed)throw Error('Guarded window closing');}
