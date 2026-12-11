@@ -60,7 +60,7 @@ test('P4-C4-B packaged session preserves trusted snapshot and existing operation
  assert.equal(session.signal.aborted,true);
  assert.equal(runtime.settle(owner,session.id,{cleanupComplete:false}),false);
  assert.equal(runtime.settle(owner,session.id,{cleanupComplete:true}),true);
- for(const frames of [14401,100001]){
+ for(const frames of [86401,216001]){
   const newer=runtime.publish(owner,JSON.stringify({...source,frameCount:frames}));
   assert.throws(()=>runtime.begin(owner,newer,request),/eligibility/);
  }
