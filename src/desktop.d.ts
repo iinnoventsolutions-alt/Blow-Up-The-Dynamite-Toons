@@ -36,6 +36,7 @@ declare global {
       setDirty(dirty: boolean): void;
       closeAfterSave(): void;
       cancelClose(): void;
+      setMenuState?(state: {project:boolean;busy:boolean;modal:boolean;playing:boolean;canUndo:boolean;canRedo:boolean;hasRecent:boolean}): void;
       rendererReady(): void;
       onAction(callback: (action: string) => void): () => void;
     }
