@@ -20,8 +20,14 @@ test('snapshot revision and owner are bound; snapshot copies are isolated',()=>{
  s.snapshot.frameCount=99;c.settle(owner,s.id,{cleanupComplete:true});
  assert.equal(c.begin(owner,rev,request).snapshot.frameCount,48);
 });
-test('current eligibility and format restrictions',()=>{
- for(const p of [{...project,frameCount:14401},{...project,frameCount:100001},{...project,frameCount:0}]){
+test('expanded guarded eligibility and format restrictions',()=>{
+ for(const format of ['mp4','mov'])for(const [fps,frameCount] of [[24,86400],[60,216000]]){
+  const c=setup(),owner={},rev=c.publish(owner,JSON.stringify({...project,fps,frameCount}));
+  const session=c.begin(owner,rev,{...request,fps,format,outputName:'test.'+format});
+  assert.equal(session.frameCount,frameCount);
+  assert.equal(c.settle(owner,session.id,{cleanupComplete:true}),true);
+ }
+ for(const p of [{...project,frameCount:86401},{...project,frameCount:216001},{...project,frameCount:0}]){
   const c=setup(),owner={},rev=c.publish(owner,JSON.stringify(p));
   assert.throws(()=>c.begin(owner,rev,request),/eligibility/);
  }
