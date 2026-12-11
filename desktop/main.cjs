@@ -115,7 +115,20 @@ app.whenReady().then(async () => {
   const {createGuardedReloadMenu}=require('./guarded-reload.cjs');
   const reloadMenu=createGuardedReloadMenu({app,platform:process.platform,env:process.env,getWindow:()=>win,canReload:()=>!dirty&&!closePrompt&&!quitRequested&&!guardedQuit.pending(),pageURL});
   menus.push({ label: 'View', submenu: [{ role: 'togglefullscreen' }, { type: 'separator' }, { label: 'Performance Diagnostics', accelerator: 'CmdOrCtrl+Shift+I', click: action('performance-diagnostics') }, ...reloadMenu] });
-  const contextualCommands = ['save','save-as','export-pdf','undo','redo'];
+  const commandItem = (label,id) => ({label,id,click:action(id)});
+  const fileMenu = menus.find(m=>m.label==='File').submenu;
+  fileMenu.splice(fileMenu.findIndex(i=>i.id==='export-pdf'),0,
+    commandItem('Clear Recent Projects…','clear-recent'),
+    commandItem('Import Audio…','import-audio'),
+    commandItem('Export Animatic…','export-animatic'),
+    commandItem('Export Current Panel PNG…','export-png'),
+    commandItem('Export Camera View PNG…','export-camera-png'),
+    commandItem('Export Camera Overlay PNG…','export-overlay-png'));
+  const viewMenu = menus.find(m=>m.label==='View').submenu;
+  viewMenu.unshift(...[['Drawing','workspace-drawing'],['Panel','workspace-panel'],['Timeline','workspace-timeline'],['Pitch','workspace-pitch'],['Zoom In','zoom-in'],['Zoom Out','zoom-out'],['Fit Canvas','fit-canvas'],['Safe Area Guides','safe-area'],['Onion Skin','onion-toggle']].map(([label,id])=>commandItem(label,id)),{type:'separator'});
+  menus.push({label:'Window',submenu:[{role:'minimize'},{role:'zoom'},{role:'front'}]});
+  menus.push({label:'Help',submenu:[commandItem('Storyboard Help','help')]});
+  const contextualCommands = ['save','save-as','export-pdf','undo','redo','clear-recent','import-audio','export-animatic','export-png','export-camera-png','export-overlay-png','workspace-drawing','workspace-panel','workspace-timeline','workspace-pitch','zoom-in','zoom-out','fit-canvas','safe-area','onion-toggle','help'];
   for (const menu of menus) for (const item of menu.submenu) {
     if (item.id && contextualCommands.includes(item.id)) item.enabled = false;
   }
