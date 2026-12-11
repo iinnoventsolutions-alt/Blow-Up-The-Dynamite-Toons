@@ -250,7 +250,24 @@ export default function App() {
   const historyAction = (direction: 'undo' | 'redo') => { const h = historyRef.current; if (h) { const next = direction === 'undo' ? undo(h) : redo(h); historyRef.current = next; latest.current = next.present; setHistory(next); setPlaying(false); } };
   useEffect(() => { if (!project) return; if (!findPanel(project, selectedId)) setSelectedId(allPanels(project)[0].panel.id); if (panel && !panel.layers.some(l => l.id === layerId)) setLayerSelection(prev => ({ ...prev, [panel.id]: panel.layers.at(-1)!.id })); }, [project, selectedId, layerId]);
   const actions = useRef<(action: string) => void>(() => {});
-  actions.current = (action) => { if (document.querySelector('dialog[open]')) return; if (action === 'new') void beginNew(); if (action === 'open') void open(); if (action === 'save') void save(); if(action==='export-pdf'&&project){setPlaying(false);setShowPdf(true);} if (action === 'save-as') void save(true); if (action === 'save-and-close') void save(false, true); if (action === 'undo' || action === 'redo') historyAction(action); if (action === 'preferences') setShowPreferences(true); if(action==='performance-diagnostics')setShowPerformance(v=>!v); if (action === 'toggle-play') togglePlay(); };
+  actions.current = (action) => { if (document.querySelector('dialog[open]')) return; if (action === 'new') void beginNew(); if (action === 'open') void open(); if (action === 'save') void save(); if(action==='export-pdf'&&project){setPlaying(false);setShowPdf(true);} if (action === 'save-as') void save(true); if (action === 'save-and-close') void save(false, true); if (action === 'undo' || action === 'redo') historyAction(action); if (action === 'preferences') setShowPreferences(true); if(action==='performance-diagnostics')setShowPerformance(v=>!v); if (action === 'toggle-play') togglePlay();
+    if (action === 'help') { setHelpCategory('All'); setShowHelp(true); }
+    if (busyRef.current || busy || importingAudio || exportProgress !== null) return;
+    if (action === 'clear-recent') void clearRecent();
+    if (!project) return;
+    if (action === 'export-animatic') { setSelectedFormat('webm'); setShowExportFormats(true); }
+    if (action === 'export-png') void exportPNG();
+    if (action === 'export-camera-png') void exportPNG('camera');
+    if (action === 'export-overlay-png') void exportPNG('overlay');
+    const target = ({'workspace-drawing':'Drawing','workspace-panel':'Panel','workspace-timeline':'Timeline','workspace-pitch':'Pitch'} as Record<string, Workspace>)[action];
+    if (target) { setPlaying(false); setDrawingPreview(false); setWorkspace(target); if (target === 'Pitch' && panel) { const ps = allPanels(project), index = ps.findIndex(p => p.panel.id === panel.id); setPlayFrame(ps.slice(0,index).reduce((n,p)=>n+p.panel.duration,0)); } }
+    if (action === 'zoom-in') setZoom(z=>Math.min(3,z+0.25));
+    if (action === 'zoom-out') setZoom(z=>Math.max(0.25,z-0.25));
+    if (action === 'fit-canvas') { setZoom(1); setViewRotation(0); setCanvasReset(n=>n+1); }
+    if (action === 'safe-area') setPreferences(p=>({...p,guides:!p.guides}));
+    if (action === 'onion-toggle') setOnion(o=>({...o,enabled:!o.enabled}));
+    if (action === 'import-audio') audioInput.current?.click();
+ };
   useEffect(() => { const unsubscribe = window.desktop?.onAction(action => actions.current(action)); window.desktop?.rendererReady(); return unsubscribe; }, []);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
