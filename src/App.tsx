@@ -140,6 +140,18 @@ export default function App() {
   useEffect(()=>{if(project&&preferences.rememberWorkspace)try{localStorage.setItem('iinnovent.workspace',workspace);}catch{}},[workspace,project?.id,preferences.rememberWorkspace]);
   useEffect(() => { try { localStorage.setItem('innovent.preferences', JSON.stringify(preferences)); } catch { report('Preferences could not be stored on this device.'); } }, [preferences]);
   useEffect(() => { window.desktop?.setDirty(dirty); }, [dirty]);
+  useEffect(() => {
+    const publish = () => window.desktop?.setMenuState?.({
+      project: !!project, busy: busy || busyRef.current || importingAudio || exportProgress !== null,
+      modal: !!document.querySelector('dialog[open]') || showNew || showPreferences || showHelp || showPdf || showExportFormats || showMove || !!confirm,
+      playing, canUndo: !!history?.past.length, canRedo: !!history?.future.length, hasRecent: recent.length > 0
+    });
+    if (!window.desktop?.setMenuState) return;
+    publish();
+    const observer = new MutationObserver(publish);
+    observer.observe(document.body, {subtree:true,childList:true,attributes:true,attributeFilter:['open']});
+    return () => observer.disconnect();
+  }, [project, busy, importingAudio, exportProgress, showNew, showPreferences, showHelp, showPdf, showExportFormats, showMove, confirm, playing, history, recent]);
   useEffect(() => { const timer = setTimeout(() => setMessage(''), 7000); return () => clearTimeout(timer); }, [message]);
   useEffect(() => {
     const prevent = (event: BeforeUnloadEvent) => { if (latest.current && serializeProject(latest.current) !== savedRef.current) { event.preventDefault(); event.returnValue = ''; } };
