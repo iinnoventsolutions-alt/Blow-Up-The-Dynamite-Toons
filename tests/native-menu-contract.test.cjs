@@ -7,7 +7,7 @@ test('command identifiers are unique and unknown commands are rejected',()=>{
  for(const id of ['unknown','constructor','__proto__',null]) assert.equal(commandEnabled(id,{project:true}),false);
 });
 test('no project permits only appropriate global commands',()=>{
- for(const id of commands) assert.equal(commandEnabled(id,{}),['new','open','preferences'].includes(id),id);
+ for(const id of commands) assert.equal(commandEnabled(id,{}),['new','open','preferences','help'].includes(id),id);
  assert.equal(commandEnabled('clear-recent',{hasRecent:true}),true);
 });
 test('busy and modal states block all contract commands',()=>{
