@@ -34,11 +34,20 @@ test('guarded initialization failure disables extended formats without fallback'
  assert.deepEqual(caps,{webm:true,mp4:false,mov:false});
  for(const format of ['mp4','mov'] as const)assert.equal(unifiedExportRoute(format,caps,project(),true,true),null);
 });
-test('unavailable runtime and existing project eligibility prevent extended routing',()=>{
+test('unavailable runtime and route-specific project eligibility prevent extended routing',()=>{
  const caps=guardedRouteCapabilities({requested:true,ready:true,exportOptIn:false,capabilities});
  assert.deepEqual(caps,{webm:true,mp4:false,mov:false});
  const p=project();p.scenes[0].panels[0].duration=601*p.fps;
- for(const format of ['mp4','mov'] as const)assert.equal(unifiedExportRoute(format,capabilities,p,true,true),null);
+ for(const format of ['mp4','mov'] as const){
+  assert.equal(unifiedExportRoute(format,caps,p,true,true),null);
+  assert.equal(unifiedExportRoute(format,capabilities,p,false,true),null);
+  assert.equal(unifiedExportRoute(format,capabilities,p,true,true),'guarded');
+  p.scenes[0].panels[0].duration=3600*p.fps;
+  assert.equal(unifiedExportRoute(format,capabilities,p,true,true),'guarded');
+  p.scenes[0].panels[0].duration=3600*p.fps+1;
+  assert.equal(unifiedExportRoute(format,capabilities,p,true,true),null);
+  p.scenes[0].panels[0].duration=601*p.fps;
+ }
 });
 test('guarded dialog traverses registered IPC preparation start cancellation and repeat export',async()=>{
  const event={},handlers=new Map<string,Function>();let runs=0,releases=0,abort:AbortController|undefined;

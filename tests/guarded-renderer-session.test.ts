@@ -45,3 +45,26 @@ test('combined renderer cancellation during decode rejects concurrent video and 
  assert.equal(s.stats().audio.decoded?.retainedBytes,0);
  assert.equal(s.stats().video.closed,true);
 });
+
+test('P4-D guarded renderer opens 60-minute silent and stereo snapshots',async()=>{
+ for(const silent of [true,false]){
+  const p=fixture();p.scenes[0].panels[0].duration=86400;
+  if(silent){p.audioAssets=[];p.audioTracks=[];}
+  const s=createGuardedRendererSession(p,identity,decoder,{render});
+  try{
+   const audio=await s.beginAudio({...identity,totalFrames:172800000});
+   if(silent)assert.equal(audio,null);
+   else{
+    assert.equal(audio?.totalFrames,172800000);
+    assert.deepEqual(Array.from((await s.readAudio({...identity,startFrame:0})).samples.slice(0,4)),[.25,-.25,.25,-.25]);
+   }
+   assert.equal((await s.frame({...identity,index:0})).width,1920);
+  }finally{s.close();}
+  assert.equal(s.stats().closed,true);
+  assert.equal(s.stats().audio.decoded?.retainedBytes??0,0);
+ }
+});
+test('P4-D guarded renderer rejects snapshots above 60 minutes',()=>{
+ const p=fixture();p.scenes[0].panels[0].duration=86401;
+ assert.throws(()=>createGuardedRendererSession(p,identity,decoder,{render}),/Ineligible renderer snapshot/);
+});

@@ -8,7 +8,7 @@ export interface GuardedFrameRequest extends GuardedFrameIdentity {index:number}
 export function createGuardedRendererFrames(project:Project,identity:GuardedFrameIdentity,options:{signal?:AbortSignal;render?:typeof renderIsolatedProjectFrame}={}){
  const snapshot=structuredClone(project),{id,revision}=identity;
  if(typeof id!=='string'||!id||typeof revision!=='string'||!revision)throw new TypeError('Invalid session identity');
- const profile=extendedExportProfile(snapshot);
+ const profile=extendedExportProfile(snapshot,true);
  if(!profile.eligible||projectFrames(snapshot)!==profile.frames)throw new Error('Ineligible renderer snapshot');
  const controller=new AbortController();
  const signal=options.signal?AbortSignal.any([options.signal,controller.signal]):controller.signal;
