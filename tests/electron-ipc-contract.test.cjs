@@ -17,7 +17,7 @@ test('SA-2 preload exposes only fixed, named IPC channels', () => {
     'project:open-recent', 'project:new', 'project:recovery',
     'project:recover', 'project:discard-recovery', 'project:snapshot',
     'project:dirty', 'project:close-after-save', 'project:cancel-close',
-    'app:renderer-ready'
+    'app:renderer-ready', 'app:menu-state'
   ];
   assert.deepEqual([...channels].sort(), [...expected].sort());
   assert.equal(new Set(channels).size, channels.length);
@@ -32,7 +32,7 @@ test('SA-2 all privileged main-process IPC handlers pass sender authorization', 
   const source = desktop('main.cjs');
   assert.match(source, /function handle\(channel, fn\).*trusted\(event\)/);
   const direct = [...source.matchAll(/ipcMain\.on\('([^']+)',\s*\(event[^)]*\)\s*=>\s*\{([^}]+)\}/g)];
-  assert.equal(direct.length, 4);
+  assert.equal(direct.length, 5);
   for (const [, channel, body] of direct) {
     assert.match(body, /trusted\(event\)/, channel);
   }
