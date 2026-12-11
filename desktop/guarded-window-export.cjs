@@ -19,7 +19,7 @@ async function createGuardedWindowExport({ipcMain,window,pageURL,windowIsUsable,
   trusted(event);if(active)throw Error('Export or cleanup active');
   // Destination must be supplied by trusted main code, never directly by renderer IPC.
   let lastFrameNotice=-Infinity;
-  const delivery=createGuardedDelivery({authority,owner,revision,request,destination,resourcesPath,sinkOptions:{maxEncodedBytes:512*1024*1024},createRenderer:ipc.createRenderer,onProgress:update=>{if(closing||active?.id!==update.id||!windowIsUsable(window))return;
+  const delivery=createGuardedDelivery({authority,owner,revision,request,destination,resourcesPath,sinkOptions:{maxEncodedBytes:6*1024**3},createRenderer:ipc.createRenderer,onProgress:update=>{if(closing||active?.id!==update.id||!windowIsUsable(window))return;
    if(update.phase==='frames'&&update.fraction>0&&update.fraction<1){const now=performance.now();if(now-lastFrameNotice<100)return;lastFrameNotice=now;}
    owner.send('guarded-export:progress',update);}});
   active=delivery;
