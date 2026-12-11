@@ -25,7 +25,7 @@ function createGuardedIntegration({isPackaged,platform,developmentOptIn,producti
   if(!Number.isSafeInteger(m.width)||!Number.isSafeInteger(m.height)||m.width<2||m.height<2||!Number.isFinite(m.fps)||m.fps<=0)throw Error('Invalid project geometry');
   const scale=Math.min(1,1920/Math.max(m.width,m.height));
   const width=Math.floor(m.width*scale/2)*2,height=Math.floor(m.height*scale/2)*2;
-  if(input.projectId!==m.id||input.width!==width||input.height!==height||input.fps!==m.fps||width<2||height<2||!Number.isSafeInteger(m.frameCount)||m.frameCount<1||m.frameCount>100000||m.frameCount/m.fps>600)throw Error('Project eligibility mismatch');
+  if(input.projectId!==m.id||input.width!==width||input.height!==height||input.fps!==m.fps||width<2||height<2||!Number.isSafeInteger(m.frameCount)||m.frameCount<1||m.frameCount>216000||m.frameCount/m.fps>3600)throw Error('Project eligibility mismatch');
   const id=randomUUID(),controller=new AbortController();
   active={id,owner,controller};
   return Object.freeze({id,revision,input,frameCount:m.frameCount,snapshot:structuredClone(entry.project),signal:controller.signal});
