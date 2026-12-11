@@ -84,6 +84,9 @@ app.whenReady().then(async () => {
   const {createGuardedWindowRecovery}=require('./guarded-window-recovery.cjs');
   const guardedRecovery=createGuardedWindowRecovery();
   registerGuardedPreparationIpc({ipcMain,authenticate:trusted,getBinding:()=>guardedPreparation});
+  const { normalizeState } = require('./native-menu-contract.cjs');
+  let menuState = normalizeState(null);
+  ipcMain.on('app:menu-state', (event, state) => { trusted(event); menuState = normalizeState(state); });
   let publishExportCapabilities = () => {};
   ipcMain.on('app:renderer-ready', (event) => { trusted(event); publishExportCapabilities(); if (pendingAction) { const name = pendingAction; pendingAction = null; sendToWindow(win, 'app:action', name); } });
   const action = (name) => () => {
@@ -158,7 +161,7 @@ app.whenReady().then(async () => {
     thisWindow.webContents.on('did-finish-load', publishExportCapabilities);
     thisWindow.on('closed', () => { void isolatedExportRuntime.dispose().catch(error => console.error('[Export] Window cleanup failed:', error?.name ?? 'Error')); });
     thisWindow.on('closed', () => {
-      if (win === thisWindow) win = null;
+      if (win === thisWindow) { win = null; menuState = normalizeState(null); }
       closePrompt = false;
       if (quitRequested) app.quit();
     });
