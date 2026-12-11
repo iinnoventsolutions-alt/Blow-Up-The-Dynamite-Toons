@@ -251,7 +251,7 @@ export default function App() {
   useEffect(() => { if (!project) return; if (!findPanel(project, selectedId)) setSelectedId(allPanels(project)[0].panel.id); if (panel && !panel.layers.some(l => l.id === layerId)) setLayerSelection(prev => ({ ...prev, [panel.id]: panel.layers.at(-1)!.id })); }, [project, selectedId, layerId]);
   const actions = useRef<(action: string) => void>(() => {});
   actions.current = (action) => { if (document.querySelector('dialog[open]')) return; if (action === 'new') void beginNew(); if (action === 'open') void open(); if (action === 'save') void save(); if(action==='export-pdf'&&project){setPlaying(false);setShowPdf(true);} if (action === 'save-as') void save(true); if (action === 'save-and-close') void save(false, true); if (action === 'undo' || action === 'redo') historyAction(action); if (action === 'preferences') setShowPreferences(true); if(action==='performance-diagnostics')setShowPerformance(v=>!v); if (action === 'toggle-play') togglePlay();
-    if (action === 'help') { setHelpCategory('All'); setShowHelp(true); }
+    if (action === 'help' || action === 'keyboard-shortcuts') { setHelpCategory(action === 'help' ? 'All' : 'Drawing'); setShowHelp(true); }
     if (busyRef.current || busy || importingAudio || exportProgress !== null) return;
     if (action === 'clear-recent') void clearRecent();
     if (!project) return;
@@ -267,6 +267,9 @@ export default function App() {
     if (action === 'safe-area') setPreferences(p=>({...p,guides:!p.guides}));
     if (action === 'onion-toggle') setOnion(o=>({...o,enabled:!o.enabled}));
     if (action === 'import-audio') audioInput.current?.click();
+    if (action === 'import-image') imageInput.current?.click();
+    const onionCount = /^onion-(backward|forward)-([0-5])$/.exec(action);
+    if (onionCount) setOnion(o=>({...o,[onionCount[1]]:Number(onionCount[2])}));
  };
   useEffect(() => { const unsubscribe = window.desktop?.onAction(action => actions.current(action)); window.desktop?.rendererReady(); return unsubscribe; }, []);
   useEffect(() => {
