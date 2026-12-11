@@ -84,9 +84,9 @@ app.whenReady().then(async () => {
   const {createGuardedWindowRecovery}=require('./guarded-window-recovery.cjs');
   const guardedRecovery=createGuardedWindowRecovery();
   registerGuardedPreparationIpc({ipcMain,authenticate:trusted,getBinding:()=>guardedPreparation});
-  const { normalizeState } = require('./native-menu-contract.cjs');
+  const { normalizeState, commandEnabled } = require('./native-menu-contract.cjs');
   let menuState = normalizeState(null);
-  ipcMain.on('app:menu-state', (event, state) => { trusted(event); menuState = normalizeState(state); });
+  ipcMain.on('app:menu-state', (event, state) => { trusted(event); menuState = normalizeState(state); refreshMenuState(); });
   let publishExportCapabilities = () => {};
   ipcMain.on('app:renderer-ready', (event) => { trusted(event); publishExportCapabilities(); if (pendingAction) { const name = pendingAction; pendingAction = null; sendToWindow(win, 'app:action', name); } });
   const action = (name) => () => {
@@ -110,12 +110,24 @@ app.whenReady().then(async () => {
   });
   const menus = [];
   if (process.platform === 'darwin') menus.push({ label: metadata.name, submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { type: 'separator' }, { label: 'Quit', accelerator: 'Cmd+Q', click: requestQuit }] });
-  menus.push({ label: 'File', submenu: [{ label: 'New Project', accelerator: 'CmdOrCtrl+N', click: action('new') }, { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: action('open') }, { type: 'separator' }, { label: 'Save', accelerator: 'CmdOrCtrl+S', click: action('save') }, { label: 'Save As…', accelerator: 'CmdOrCtrl+Shift+S', click: action('save-as') }, { type: 'separator' }, { label: 'Export PDF…', click: action('export-pdf') }, { type: 'separator' }, { label: 'Close', click: () => closeWindow(win) }] });
-  menus.push({ label: 'Edit', submenu: [{ label: 'Undo', accelerator: 'CmdOrCtrl+Z', click: action('undo') }, { label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', click: action('redo') }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }, { type: 'separator' }, { label: 'Preferences…', click: action('preferences') }] });
+  menus.push({ label: 'File', submenu: [{ label: 'New Project', accelerator: 'CmdOrCtrl+N', click: action('new') }, { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: action('open') }, { type: 'separator' }, { label: 'Save', accelerator: 'CmdOrCtrl+S', id: 'save', click: action('save') }, { label: 'Save As…', accelerator: 'CmdOrCtrl+Shift+S', id: 'save-as', click: action('save-as') }, { type: 'separator' }, { label: 'Export PDF…', id: 'export-pdf', click: action('export-pdf') }, { type: 'separator' }, { label: 'Close', click: () => closeWindow(win) }] });
+  menus.push({ label: 'Edit', submenu: [{ label: 'Undo', accelerator: 'CmdOrCtrl+Z', id: 'undo', click: action('undo') }, { label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', id: 'redo', click: action('redo') }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }, { type: 'separator' }, { label: 'Preferences…', click: action('preferences') }] });
   const {createGuardedReloadMenu}=require('./guarded-reload.cjs');
   const reloadMenu=createGuardedReloadMenu({app,platform:process.platform,env:process.env,getWindow:()=>win,canReload:()=>!dirty&&!closePrompt&&!quitRequested&&!guardedQuit.pending(),pageURL});
   menus.push({ label: 'View', submenu: [{ role: 'togglefullscreen' }, { type: 'separator' }, { label: 'Performance Diagnostics', accelerator: 'CmdOrCtrl+Shift+I', click: action('performance-diagnostics') }, ...reloadMenu] });
-  Menu.setApplicationMenu(Menu.buildFromTemplate(menus));
+  const contextualCommands = ['save','save-as','export-pdf','undo','redo'];
+  for (const menu of menus) for (const item of menu.submenu) {
+    if (item.id && contextualCommands.includes(item.id)) item.enabled = false;
+  }
+  const nativeMenu = Menu.buildFromTemplate(menus);
+  function refreshMenuState() {
+    for (const id of contextualCommands) {
+      const item = nativeMenu.getMenuItemById(id);
+      if (item) item.enabled = commandEnabled(id, menuState);
+    }
+  }
+  Menu.setApplicationMenu(nativeMenu);
+  refreshMenuState();
   function createWindow() {
     win = new BrowserWindow({ width: 1500, height: 1000, minWidth: 1100, minHeight: 740, backgroundColor: '#101821', title: metadata.name, icon: path.join(__dirname, '../dist/innovent-icon.png'), webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -161,7 +173,7 @@ app.whenReady().then(async () => {
     thisWindow.webContents.on('did-finish-load', publishExportCapabilities);
     thisWindow.on('closed', () => { void isolatedExportRuntime.dispose().catch(error => console.error('[Export] Window cleanup failed:', error?.name ?? 'Error')); });
     thisWindow.on('closed', () => {
-      if (win === thisWindow) { win = null; menuState = normalizeState(null); }
+      if (win === thisWindow) { win = null; menuState = normalizeState(null); refreshMenuState(); }
       closePrompt = false;
       if (quitRequested) app.quit();
     });
