@@ -141,11 +141,16 @@ export default function App() {
   useEffect(() => { try { localStorage.setItem('innovent.preferences', JSON.stringify(preferences)); } catch { report('Preferences could not be stored on this device.'); } }, [preferences]);
   useEffect(() => { window.desktop?.setDirty(dirty); }, [dirty]);
   useEffect(() => {
-    const publish = () => window.desktop?.setMenuState?.({
+    let previous = '';
+    const publish = () => {
+      const state = {
       project: !!project, busy: busy || busyRef.current || importingAudio || exportProgress !== null,
       modal: !!document.querySelector('dialog[open]') || showNew || showPreferences || showHelp || showPdf || showExportFormats || showMove || !!confirm,
       playing, canUndo: !!history?.past.length, canRedo: !!history?.future.length, hasRecent: recent.length > 0
-    });
+      };
+      const signature = JSON.stringify(state);
+      if (signature !== previous) { previous = signature; window.desktop?.setMenuState?.(state); }
+    };
     if (!window.desktop?.setMenuState) return;
     publish();
     const observer = new MutationObserver(publish);
@@ -253,6 +258,7 @@ export default function App() {
   actions.current = (action) => { if (document.querySelector('dialog[open]')) return; if (action === 'new') void beginNew(); if (action === 'open') void open(); if (action === 'save') void save(); if(action==='export-pdf'&&project){setPlaying(false);setShowPdf(true);} if (action === 'save-as') void save(true); if (action === 'save-and-close') void save(false, true); if (action === 'undo' || action === 'redo') historyAction(action); if (action === 'preferences') setShowPreferences(true); if(action==='performance-diagnostics')setShowPerformance(v=>!v); if (action === 'toggle-play') togglePlay();
     if (action === 'help' || action === 'keyboard-shortcuts') { setHelpCategory(action === 'help' ? 'All' : 'Drawing'); setShowHelp(true); }
     if (busyRef.current || busy || importingAudio || exportProgress !== null) return;
+    if (action.startsWith('open-recent:')) { const id = action.slice(12); if (recent.some(entry=>entry.id===id)) void open(id); return; }
     if (action === 'clear-recent') void clearRecent();
     if (!project) return;
     if (action === 'export-animatic') { setSelectedFormat('webm'); setShowExportFormats(true); }
@@ -274,7 +280,7 @@ export default function App() {
   useEffect(() => { const unsubscribe = window.desktop?.onAction(action => actions.current(action)); window.desktop?.rendererReady(); return unsubscribe; }, []);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLElement && (e.target.matches('input, textarea, select') || e.target.isContentEditable)) { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); (e.target as HTMLElement).blur(); actions.current(e.shiftKey ? 'save-as' : 'save'); } return; }
+      if (e.target instanceof HTMLElement && (e.target.matches('input, textarea, select') || e.target.isContentEditable)) { if (!window.desktop && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); (e.target as HTMLElement).blur(); actions.current(e.shiftKey ? 'save-as' : 'save'); } return; }
       if (e.metaKey || e.ctrlKey) { const action = { s: e.shiftKey ? 'save-as' : 'save', o: 'open', n: 'new', z: e.shiftKey ? 'redo' : 'undo' }[e.key.toLowerCase()]; if (action && !window.desktop) { e.preventDefault(); actions.current(action); } return; }
       if (document.querySelector('dialog[open]')) return;
       const t = { v:'select', b:'brush', p:'pencil', t:'text', e:'eraser', f:'bucket', u:'shape', i:'picker', h:'hand', c:'camera', r:'rotate-view', z:'zoom' }[e.key.toLowerCase()] as Tool | undefined; if (t) { setTool(t); if(workspace==='Drawing'){setAudioSelection(null);setDrawingPreview(false);setPlaying(false);} }
