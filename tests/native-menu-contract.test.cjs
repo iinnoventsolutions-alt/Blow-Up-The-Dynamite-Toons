@@ -44,3 +44,13 @@ test('selection-specific commands fail closed and honor eligibility',()=>{
  assert.equal(commandEnabled('camera-select-tool',{project:true}),true);
  assert.equal(commandEnabled('tool-camera',{project:true}),true);
 });
+
+test('audio selection, track capacity and paused stop eligibility',()=>{
+ for(const [id,flag] of Object.entries({'new-audio-track':'canAddAudioTrack','delete-audio-track':'hasAudioTrack','delete-audio-clip':'hasAudioClip','mute-audio-track':'hasAudioTrack','audio-volume':'hasAudioTrack','stop':'canStop'})){
+ assert.equal(commandEnabled(id,{project:true}),false,id);
+ assert.equal(commandEnabled(id,{project:true,[flag]:true}),true,id);
+ }
+ assert.equal(commandEnabled('sound-import-audio',{project:true}),true);
+ assert.equal(commandEnabled('pause',{project:true,playing:true}),true);
+ assert.equal(commandEnabled('play',{project:true,playing:true}),false);
+});
