@@ -32,3 +32,15 @@ test('state accepts only explicit own boolean flags',()=>{
  assert.equal(state.playing,true);
  assert.equal(Object.isFrozen(state),true);
 });
+
+test('selection-specific commands fail closed and honor eligibility',()=>{
+ const cases={'delete-panel':'canDeletePanel','add-transition':'canAddTransition','edit-transition':'hasTransition','remove-transition':'hasTransition','delete-layer':'canDeleteLayer','layer-up':'canMoveLayer','flatten-layer':'canFlattenLayer','camera-add-key':'canAddCameraKey','camera-delete-key':'canDeleteCameraKey','camera-reset-key':'canResetCameraKey','camera-in':'hasPanel','camera-reset-scene':'hasPanel','rename-layer':'hasLayer'};
+ for(const [id,flag] of Object.entries(cases)){
+  assert.equal(commandEnabled(id,{project:true}),false,id);
+  assert.equal(commandEnabled(id,{project:true,[flag]:true}),true,id);
+  assert.equal(commandEnabled(id,{project:true,[flag]:true,playing:true}),false,id);
+  assert.equal(commandEnabled(id,{project:true,[flag]:'true'}),false,id);
+ }
+ assert.equal(commandEnabled('camera-select-tool',{project:true}),true);
+ assert.equal(commandEnabled('tool-camera',{project:true}),true);
+});
