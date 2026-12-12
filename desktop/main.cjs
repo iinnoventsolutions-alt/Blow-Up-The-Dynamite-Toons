@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, MenuItem, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -90,6 +90,8 @@ app.whenReady().then(async () => {
   let publishExportCapabilities = () => {};
   ipcMain.on('app:renderer-ready', (event) => { trusted(event); publishExportCapabilities(); if (pendingAction) { const name = pendingAction; pendingAction = null; sendToWindow(win, 'app:action', name); } });
   const action = (name) => () => {
+    if (name.startsWith('open-recent:')) { if (!commandEnabled('open',menuState)||!recentFiles.some(f=>f.id===name.slice(12))) return; }
+    else if (name!=='performance-diagnostics'&&!commandEnabled(name,menuState)) return;
     if (windowIsUsable(win)) { sendToWindow(win, 'app:action', name); return; }
     if (guardedQuit.pending()) return;
     pendingAction = name;
@@ -110,8 +112,8 @@ app.whenReady().then(async () => {
   });
   const menus = [];
   if (process.platform === 'darwin') menus.push({ label: metadata.name, submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { type: 'separator' }, { label: 'Quit', accelerator: 'Cmd+Q', click: requestQuit }] });
-  menus.push({ label: 'File', submenu: [{ label: 'New Project', accelerator: 'CmdOrCtrl+N', click: action('new') }, { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: action('open') }, { type: 'separator' }, { label: 'Save', accelerator: 'CmdOrCtrl+S', id: 'save', click: action('save') }, { label: 'Save As…', accelerator: 'CmdOrCtrl+Shift+S', id: 'save-as', click: action('save-as') }, { type: 'separator' }, { label: 'Export PDF…', id: 'export-pdf', click: action('export-pdf') }, { type: 'separator' }, { label: 'Close', click: () => closeWindow(win) }] });
-  menus.push({ label: 'Edit', submenu: [{ label: 'Undo', accelerator: 'CmdOrCtrl+Z', id: 'undo', click: action('undo') }, { label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', id: 'redo', click: action('redo') }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }, { type: 'separator' }, { label: 'Preferences…', click: action('preferences') }] });
+  menus.push({ label: 'File', submenu: [{ label: 'New Project', id:'new', accelerator: 'CmdOrCtrl+N', click: action('new') }, { label: 'Open…', id:'open', accelerator: 'CmdOrCtrl+O', click: action('open') }, { type: 'separator' }, { label: 'Save', accelerator: 'CmdOrCtrl+S', id: 'save', click: action('save') }, { label: 'Save As…', accelerator: 'CmdOrCtrl+Shift+S', id: 'save-as', click: action('save-as') }, { type: 'separator' }, { label: 'Export PDF…', id: 'export-pdf', click: action('export-pdf') }, { type: 'separator' }, { label: 'Close', click: () => closeWindow(win) }] });
+  menus.push({ label: 'Edit', submenu: [{ label: 'Undo', accelerator: 'CmdOrCtrl+Z', id: 'undo', click: action('undo') }, { label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', id: 'redo', click: action('redo') }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }, { type: 'separator' }, { label: 'Preferences…', id:'preferences', click: action('preferences') }] });
   const {createGuardedReloadMenu}=require('./guarded-reload.cjs');
   const reloadMenu=createGuardedReloadMenu({app,platform:process.platform,env:process.env,getWindow:()=>win,canReload:()=>!dirty&&!closePrompt&&!quitRequested&&!guardedQuit.pending(),pageURL});
   menus.push({ label: 'View', submenu: [{ role: 'togglefullscreen' }, { type: 'separator' }, { label: 'Performance Diagnostics', accelerator: 'CmdOrCtrl+Shift+I', click: action('performance-diagnostics') }, ...reloadMenu] });
@@ -142,35 +144,34 @@ app.whenReady().then(async () => {
   menus.push({label:"Layer",submenu:[...[["New Vector Layer","new-vector-layer"],["New Bitmap Layer","new-bitmap-layer"],["Rename Layer…","rename-layer"],["Delete Layer","delete-layer"],["Move Up","layer-up"],["Opacity…","layer-opacity"],["Lock / Unlock","layer-lock"],["Show / Hide","layer-visibility"],["Flatten to Bitmap","flatten-layer"]].map(([label,id])=>commandItem(label,id))]});
   menus.push({label:"Camera",submenu:[...[["Select Camera Tool","camera-select-tool"],["Select IN","camera-in"],["Select OUT","camera-out"],["Add Intermediate Keyframe","camera-add-key"],["Delete Selected Keyframe","camera-delete-key"]].map(([label,id])=>commandItem(label,id)),{label:'Reset Camera',submenu:[commandItem('Selected Keyframe','camera-reset-key'),commandItem('Panel','camera-reset-panel'),commandItem('Scene','camera-reset-scene')]}]});
   menus.push({label:'Sound',submenu:[["Import Audio…","import-audio"],["New Audio Track","new-audio-track"],["New-Track Imports","new-track-imports"],["Delete Track","delete-audio-track"],["Delete Selected Clip","delete-audio-clip"],["Mute / Unmute","mute-audio-track"],["Adjust Volume…","audio-volume"]].map(([label,id])=>commandItem(label,id==='import-audio'?'sound-import-audio':id))});
-  menus.push({label:"Tools",submenu:[...[["Select","tool-select"],["Select Color","tool-select-color"],["Brush","tool-brush"],["Pencil","tool-pencil"],["Contour","tool-contour"],["Pencil Editor","tool-pencil-editor"],["Eraser","tool-eraser"],["Paint Bucket","tool-bucket"],["Shape","tool-shape"],["Text","tool-text"],["Color Picker","tool-picker"],["Hand / Pan","tool-hand"],["Zoom","tool-zoom"],["Rotate View","tool-rotate-view"],["Camera","tool-camera"]].map(([label,id])=>commandItem(label,id))]});
+  menus.push({label:"Tools",submenu:[...[["Select (V)","tool-select"],["Select Color","tool-select-color"],["Brush (B)","tool-brush"],["Pencil (P)","tool-pencil"],["Contour","tool-contour"],["Pencil Editor","tool-pencil-editor"],["Eraser (E)","tool-eraser"],["Paint Bucket (F)","tool-bucket"],["Shape (U)","tool-shape"],["Text (T)","tool-text"],["Color Picker (I)","tool-picker"],["Hand / Pan (H)","tool-hand"],["Zoom (Z)","tool-zoom"],["Rotate View (R)","tool-rotate-view"],["Camera (C)","tool-camera"]].map(([label,id])=>commandItem(label,id))]});
   menus.push({label:'Window',submenu:[{role:'minimize'},{role:'zoom'},{role:'front'}]});
   menus.push({label:'Help',submenu:[commandItem('Storyboard Help','help'),commandItem('Keyboard Shortcuts','keyboard-shortcuts')]});
-  const contextualCommands = [...["play","pause","stop","first-panel","previous-panel","next-panel","last-panel","sound-import-audio","new-audio-track","new-track-imports","delete-audio-track","delete-audio-clip","mute-audio-track","audio-volume"],"camera-select-tool",...["new-scene","new-panel","duplicate-panel","delete-panel","rename-scene","rename-panel","panel-duration","add-transition","edit-transition","remove-transition","new-vector-layer","new-bitmap-layer","rename-layer","delete-layer","layer-up","layer-opacity","layer-lock","layer-visibility","flatten-layer","tool-camera","camera-in","camera-out","camera-add-key","camera-delete-key","tool-select","tool-select-color","tool-brush","tool-pencil","tool-contour","tool-pencil-editor","tool-eraser","tool-bucket","tool-shape","tool-text","tool-picker","tool-hand","tool-zoom","tool-rotate-view","camera-reset-key","camera-reset-panel","camera-reset-scene"],'save','save-as','export-pdf','undo','redo','clear-recent','import-audio','export-animatic','export-png','export-camera-png','export-overlay-png','workspace-drawing','workspace-panel','workspace-timeline','workspace-pitch','zoom-in','zoom-out','fit-canvas','safe-area','onion-toggle','help','keyboard-shortcuts','import-image',...['backward','forward'].flatMap(d=>Array.from({length:6},(_,n)=>`onion-${d}-${n}`))];
+  const contextualCommands = ['new','open','preferences',...["play","pause","stop","first-panel","previous-panel","next-panel","last-panel","sound-import-audio","new-audio-track","new-track-imports","delete-audio-track","delete-audio-clip","mute-audio-track","audio-volume"],"camera-select-tool",...["new-scene","new-panel","duplicate-panel","delete-panel","rename-scene","rename-panel","panel-duration","add-transition","edit-transition","remove-transition","new-vector-layer","new-bitmap-layer","rename-layer","delete-layer","layer-up","layer-opacity","layer-lock","layer-visibility","flatten-layer","tool-camera","camera-in","camera-out","camera-add-key","camera-delete-key","tool-select","tool-select-color","tool-brush","tool-pencil","tool-contour","tool-pencil-editor","tool-eraser","tool-bucket","tool-shape","tool-text","tool-picker","tool-hand","tool-zoom","tool-rotate-view","camera-reset-key","camera-reset-panel","camera-reset-scene"],'save','save-as','export-pdf','undo','redo','clear-recent','import-audio','export-animatic','export-png','export-camera-png','export-overlay-png','workspace-drawing','workspace-panel','workspace-timeline','workspace-pitch','zoom-in','zoom-out','fit-canvas','safe-area','onion-toggle','help','keyboard-shortcuts','import-image',...['backward','forward'].flatMap(d=>Array.from({length:6},(_,n)=>`onion-${d}-${n}`))];
   for (const menu of menus) for (const item of menu.submenu) {
     if (item.id && contextualCommands.includes(item.id)) item.enabled = false;
   }
-  const nativeMenu = Menu.buildFromTemplate(menus);
+  let nativeMenu;
   let recentSignature = null;
   function refreshMenuState() {
-    const recentMenu = nativeMenu.getMenuItemById('open-recent-menu');
     const signature = JSON.stringify(recentFiles.map(({id,name})=>[id,name]));
-    if (recentMenu && signature !== recentSignature) {
+    if (!nativeMenu || signature !== recentSignature) {
       recentSignature = signature;
-      const submenu = new Menu();
-      for (const {id,name} of recentFiles) submenu.append(new MenuItem({label:name.replace(/&/g,'&&'),click:()=>{if(commandEnabled('open',menuState)&&recentFiles.some(f=>f.id===id))action('open-recent:'+id)();}}));
-      if (!recentFiles.length) submenu.append(new MenuItem({label:'No Recent Projects',enabled:false}));
-      submenu.append(new MenuItem({type:'separator'}));
-      submenu.append(new MenuItem({label:'Clear Recent Projects…',id:'clear-recent',click:action('clear-recent')}));
-      recentMenu.submenu = submenu;
+      const recentTemplate = fileMenu.find(i=>i.id==='open-recent-menu');
+      recentTemplate.submenu = recentFiles.map(({id,name})=>({label:name.replace(/&/g,'&&'),click:action('open-recent:'+id)}));
+      if (!recentFiles.length) recentTemplate.submenu.push({label:'No Recent Projects',enabled:false});
+      recentTemplate.submenu.push({type:'separator'},commandItem('Clear Recent Projects…','clear-recent'));
+      nativeMenu = Menu.buildFromTemplate(menus);
       Menu.setApplicationMenu(nativeMenu);
     }
+    const recentMenu = nativeMenu.getMenuItemById('open-recent-menu');
     if (recentMenu) recentMenu.enabled = commandEnabled('open',menuState);
+    for (const item of recentMenu?.submenu?.items??[]) if (!item.id && item.type!=='separator' && item.label!=='No Recent Projects') item.enabled=commandEnabled('open',menuState);
     for (const id of contextualCommands) {
       const item = nativeMenu.getMenuItemById(id);
       if (item) item.enabled = commandEnabled(id, menuState);
     }
   }
-  Menu.setApplicationMenu(nativeMenu);
   refreshMenuState();
   function createWindow() {
     win = new BrowserWindow({ width: 1500, height: 1000, minWidth: 1100, minHeight: 740, backgroundColor: '#101821', title: metadata.name, icon: path.join(__dirname, '../dist/innovent-icon.png'), webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
