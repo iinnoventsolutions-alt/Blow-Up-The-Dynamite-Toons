@@ -293,7 +293,7 @@ export default function App() {
     if (action === 'fit-canvas') { setZoom(1); setViewRotation(0); setCanvasReset(n=>n+1); }
     if (action === 'safe-area') setPreferences(p=>({...p,guides:!p.guides}));
     if (action === 'onion-toggle') setOnion(o=>({...o,enabled:!o.enabled}));
-    if (action === 'import-audio') audioInput.current?.click();
+    if (action === 'import-audio'||action==='sound-import-audio') audioInput.current?.click();
     if (action === 'import-image') imageInput.current?.click();
     if(action==='play'&&!playing){togglePlay();return;}
     if(action==='pause'&&playing){togglePlay();return;}
