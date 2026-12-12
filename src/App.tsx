@@ -142,11 +142,28 @@ export default function App() {
   useEffect(() => { window.desktop?.setDirty(dirty); }, [dirty]);
   useEffect(() => {
     let previous = '';
+    const start=scene&&panel?localPanelStart(scene,panel):0;
+    const cameraState=scene&&panel?scene.sequentialCamera?.panels[panel.id]:undefined;
+    const keys=cameraState?.mode==='animated'?cameraState.keys:[];
+    const endpoint=activeCameraTarget?.endpoint??null;
+    const local=cameraEditFrame-start;
+    const currentLocal=Math.floor(cameraFrame-start);
+    const intermediate=!!panel&&endpoint==='intermediate'&&keys.some(k=>k.frame===local&&local>0&&local<panel.duration-1);
+    const legacyKey=!!scene?.camera.some(k=>k.frame===cameraEditFrame);
+    const canDeleteCameraKey=!!panel&&(scene?.sequentialCamera?intermediate||(endpoint==='out'&&keys.some(k=>k.frame===panel.duration-1)):legacyKey);
+    const canResetCameraKey=!!panel&&(scene?.sequentialCamera?(endpoint==='in'&&scene.panels[0]?.id===panel.id)||(endpoint==='out'&&cameraState?.mode==='animated')||intermediate||cameraState?.mode==='static'||cameraState?.mode==='break':legacyKey);
     const publish = () => {
       const state = {
       project: !!project, busy: busy || busyRef.current || importingAudio || exportProgress !== null,
       modal: !!document.querySelector('dialog[open]') || showNew || showPreferences || showHelp || showPdf || showExportFormats || showMove || !!confirm,
-      playing, canUndo: !!history?.past.length, canRedo: !!history?.future.length, hasRecent: recent.length > 0
+      playing, canUndo: !!history?.past.length, canRedo: !!history?.future.length, hasRecent: recent.length > 0,
+      hasPanel:!!panel,hasLayer:!!layer,canDeletePanel:!!scene&&scene.panels.length>1,
+      canAddTransition:!!project&&!!panel&&panel.duration>=2&&allPanels(project).at(-1)?.panel.id!==panel.id,
+      hasTransition:!!transition,canDeleteLayer:!!layer&&!layer.locked&&!!panel&&panel.layers.length>1,
+      canMoveLayer:!!layer&&!!panel&&panel.layers.at(-1)?.id!==layer.id,
+      canFlattenLayer:!!layer&&!layer.locked&&layer.kind!=='bitmap',
+      canAddCameraKey:!!panel&&cameraState?.mode==='animated'&&currentLocal>0&&currentLocal<panel.duration-1&&!keys.some(k=>k.frame===currentLocal),
+      canDeleteCameraKey,canResetCameraKey
       };
       const signature = JSON.stringify(state);
       if (signature !== previous) { previous = signature; window.desktop?.setMenuState?.(state); }
@@ -156,7 +173,7 @@ export default function App() {
     const observer = new MutationObserver(publish);
     observer.observe(document.body, {subtree:true,childList:true,attributes:true,attributeFilter:['open']});
     return () => observer.disconnect();
-  }, [project, busy, importingAudio, exportProgress, showNew, showPreferences, showHelp, showPdf, showExportFormats, showMove, confirm, playing, history, recent]);
+  }, [project, busy, importingAudio, exportProgress, showNew, showPreferences, showHelp, showPdf, showExportFormats, showMove, confirm, playing, history, recent, panel, scene, layer, transition, cameraFrame, cameraEditFrame, activeCameraTarget]);
   useEffect(() => { const timer = setTimeout(() => setMessage(''), 7000); return () => clearTimeout(timer); }, [message]);
   useEffect(() => {
     const prevent = (event: BeforeUnloadEvent) => { if (latest.current && serializeProject(latest.current) !== savedRef.current) { event.preventDefault(); event.returnValue = ''; } };
@@ -338,7 +355,7 @@ export default function App() {
         installEdit(resetCameraScope(latest.current,scene.id,panel.id,scope,endpoint,cameraEditFrame));setCameraTarget(null);
       }catch(e){report((e as Error).message);}})();
     }
-    const menuTool = action.startsWith('tool-') ? action.slice(5) : '';
+    const menuTool = action==='camera-select-tool'?'camera':action.startsWith('tool-') ? action.slice(5) : '';
     if (['select','select-color','brush','pencil','contour','pencil-editor','eraser','bucket','shape','text','picker','hand','zoom','rotate-view','camera'].includes(menuTool)) {
       const t = menuTool as Tool;
       setTool(t); setInspectorTab(t==='camera'?'Camera':'Tools'); setAudioSelection(null); setDrawingPreview(false); setPlaying(false); setWorkspace('Drawing');
