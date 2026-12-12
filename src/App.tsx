@@ -274,6 +274,20 @@ export default function App() {
     if (action === 'onion-toggle') setOnion(o=>({...o,enabled:!o.enabled}));
     if (action === 'import-audio') audioInput.current?.click();
     if (action === 'import-image') imageInput.current?.click();
+    if (playing) return;
+    if (action === 'new-scene') addScene();
+    if (action === 'new-panel') addPanel();
+    if (action === 'duplicate-panel') duplicateActivePanel();
+    if (action === 'delete-panel') void removePanel();
+    if (action === 'add-transition' && panel && panel.duration >= 2 && allPanels(project).at(-1)?.panel.id !== panel.id) createTransition();
+    if (action === 'remove-transition' && transition) deleteTransition();
+    if (action === 'new-vector-layer') addLayer(panel?.id,'vector');
+    if (action === 'new-bitmap-layer') addLayer(panel?.id,'bitmap');
+    const menuTool = action.startsWith('tool-') ? action.slice(5) : '';
+    if (['select','select-color','brush','pencil','contour','pencil-editor','eraser','bucket','shape','text','picker','hand','zoom','rotate-view','camera'].includes(menuTool)) {
+      const t = menuTool as Tool;
+      setTool(t); setInspectorTab(t==='camera'?'Camera':'Tools'); setAudioSelection(null); setDrawingPreview(false); setPlaying(false); setWorkspace('Drawing');
+    }
     const onionCount = /^onion-(backward|forward)-([0-5])$/.exec(action);
     if (onionCount) setOnion(o=>({...o,[onionCount[1]]:Number(onionCount[2])}));
  };
@@ -291,7 +305,7 @@ export default function App() {
   useAudioPlayback(project,playing,playFrame,frame=>{setPlayFrame(frame);if(project)setSelectedId(panelAtFrame(project,frame).panel.id);},()=>setPlaying(false),report);
   const addPanel = () => { if (!scene) return; const p = makePanel(nextName('Panel',scene.panels.map(p=>p.name),preferences.panelDigits), project!.fps); p.duration = preferences.defaultSeconds * project!.fps;p.layers[0].kind=preferences.defaultLayerKind; edit(draft => draft.scenes.find(s => s.id === scene.id)!.panels.push(p)); select(p.id); };
   const addScene = () => { if (!project) return; const s = makeScene(nextName('Scene',project.scenes.map(s=>s.name),preferences.sceneDigits,preferences.sceneIncrement), project.fps); s.panels[0].name=nextName('Panel',[],preferences.panelDigits);s.panels[0].layers[0].kind=preferences.defaultLayerKind;s.panels[0].duration = preferences.defaultSeconds * project.fps; edit(draft => { if (draft.scenes.every(existing=>!!existing.sequentialCamera)) { s.sequentialCamera={version:1,panels:{}}; draft.schemaVersion=5; } draft.scenes.push(s); }); select(s.panels[0].id); };
-  const addLayer = (id = panel?.id) => { const found = project && findPanel(project, id!); if (!found) return; const l = makeLayer(`Layer ${found.panel.layers.length + 1}`,newLayerKind); editPanel(p => p.layers.push(l), id); select(id!, l.id); };
+  const addLayer = (id = panel?.id, kind = newLayerKind) => { const found = project && findPanel(project, id!); if (!found) return; const l = makeLayer(`Layer ${found.panel.layers.length + 1}`,kind); editPanel(p => p.layers.push(l), id); select(id!, l.id); };
   const removePanel = async () => {if(!panel||!project)return;if(scene!.panels.length<=1){report('Keep at least one panel per scene.');return;}if(await ask(`Delete “${panel.name}” and its layers? Its camera keys are removed; remaining camera motion and absolute audio times are preserved. You can undo this.`)){try{installEdit(removeStoryboardPanel(historyRef.current!.present,panel.id));}catch(e){report((e as Error).message);}}};
   const duplicateActivePanel=()=>{if(!panel||!project)return;try{const next=duplicateStoryboardPanel(project,panel.id);installEdit(next.project);select(next.panelId);}catch(e){report((e as Error).message);}};
   const installEdit = (next: Project) => {const h=historyRef.current;if(!h)return;const previousText=projectText(h.present),nextText=projectText(next);if(previousText===nextText)return;transitionNotice(h.present,next);const committed=commitChanged(h,next,preferences.undoLevels);historyRef.current=committed;latest.current=next;setHistory(committed);setPlaying(false);setPlayFrame(panelStart(next,selectedId));};
