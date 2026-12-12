@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, MenuItem, shell } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -10,6 +10,11 @@ const { createIsolatedExportRuntime } = require('./isolated-export-runtime.cjs')
 const { createTrustedProjectRegistry } = require('./isolated-export-project-registry.cjs');
 const { createIsolatedElectronExportHarness } = require('./isolated-electron-export-harness.cjs');
 const { packagedEncoder } = require('./isolated-ffmpeg.cjs');
+const { createExportFormatPolicy } = require('./isolated-export-format-policy.cjs');
+const {guardedRouteRequested,guardedRouteCapabilities}=require('./guarded-route-policy.cjs');
+const { createGuardedWindowExport } = require('./guarded-window-export.cjs');
+const { createGuardedPreparation } = require('./guarded-export-preparation.cjs');
+const { registerGuardedPreparationIpc } = require('./guarded-preparation-ipc.cjs');
 const metadata = require('../src/build-info.json');
 const previousDataDirectory = app.getPath('userData');
 // Preserve packaged recovery/preferences across the display-name correction.
@@ -37,6 +42,11 @@ async function remember(filePath) {
 }
 async function openPath(filePath) { const text = await readProject(filePath); const {parseProject} = await import('../src/project-format.js'); exportProjects.clear(); exportProjects.publish(parseProject(text)); currentPath = filePath; await remember(filePath); return { text, name: path.basename(filePath) }; }
 app.whenReady().then(async () => {
+  // Packaged MP4/MOV is eligible only after the bundled 7.1.5 runtime passes its independent capability probe.
+  const mp4MovEligible=process.platform==='darwin' && (app.isPackaged || (process.env.RFDR_ENABLE_PRODUCTION_EXPORT==='1' && process.env.V1124_ENABLE_MP4_MOV==='1'));
+  const formatPolicy = await createExportFormatPolicy({resourcesPath:process.resourcesPath,enableMp4Mov:mp4MovEligible});
+  // Keep the legacy WebM harness independent; never register experimental MP4/MOV as a packaged fallback.
+  const legacyFormatPolicy=app.isPackaged?await createExportFormatPolicy({resourcesPath:process.resourcesPath}):formatPolicy;
   try { const list = JSON.parse(await fs.readFile(dataPath('recent.json'), 'utf8')); if (Array.isArray(list)) recentFiles = list.filter(f => typeof f.id === 'string' && typeof f.path === 'string' && typeof f.name === 'string').slice(0, 12); } catch {}
   handle('project:recent', () => recentFiles.map(({ id, name }) => ({ id, name })));
   // Only clear the recent-file index; never unlink user project files or recovery.
@@ -70,24 +80,100 @@ app.whenReady().then(async () => {
   ipcMain.on('project:dirty', (event, value) => { trusted(event); if (typeof value === 'boolean') dirty = value; });
   ipcMain.on('project:close-after-save', (event) => { trusted(event); if (!dirty) closeWindow(win); });
   ipcMain.on('project:cancel-close', (event) => { trusted(event); quitRequested = false; });
-  ipcMain.on('app:renderer-ready', (event) => { trusted(event); if (pendingAction) { const name = pendingAction; pendingAction = null; sendToWindow(win, 'app:action', name); } });
+  let guardedPreparation = null;
+  const {createGuardedWindowRecovery}=require('./guarded-window-recovery.cjs');
+  const guardedRecovery=createGuardedWindowRecovery();
+  registerGuardedPreparationIpc({ipcMain,authenticate:trusted,getBinding:()=>guardedPreparation});
+  const { normalizeState, commandEnabled } = require('./native-menu-contract.cjs');
+  let menuState = normalizeState(null);
+  ipcMain.on('app:menu-state', (event, state) => { trusted(event); menuState = normalizeState(state); refreshMenuState(); });
+  let publishExportCapabilities = () => {};
+  ipcMain.on('app:renderer-ready', (event) => { trusted(event); publishExportCapabilities(); if (pendingAction) { const name = pendingAction; pendingAction = null; sendToWindow(win, 'app:action', name); } });
   const action = (name) => () => {
     if (windowIsUsable(win)) { sendToWindow(win, 'app:action', name); return; }
+    if (guardedQuit.pending()) return;
     pendingAction = name;
     createWindow();
   };
   const requestQuit = () => { quitRequested = true; if (windowIsUsable(win)) closeWindow(win); else app.quit(); };
+  const {createGuardedQuit}=require('./guarded-quit.cjs');
+  const guardedQuit=createGuardedQuit({
+    app,recovery:guardedRecovery,
+    enabled:()=>guardedRouteRequested({isPackaged:app.isPackaged,platform:process.platform,testExportOptIn:process.env.RFDR_ENABLE_PRODUCTION_EXPORT==='1',env:process.env}) && formatPolicy.capabilities.mp4 && formatPolicy.capabilities.mov,
+    hasWindow:()=>!!win&&!win.isDestroyed(),
+    requestClose:()=>{quitRequested=true;if(win&&!win.isDestroyed())win.close();},
+    onFailure:error=>{
+      quitRequested=false;
+      console.error('[Guarded export] Quit cleanup failed:',error?.name??'Error');
+      dialog.showErrorBox('Unable to quit safely','Export cleanup is incomplete. Please try Quit again.');
+    }
+  });
   const menus = [];
   if (process.platform === 'darwin') menus.push({ label: metadata.name, submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { type: 'separator' }, { label: 'Quit', accelerator: 'Cmd+Q', click: requestQuit }] });
-  menus.push({ label: 'File', submenu: [{ label: 'New Project', accelerator: 'CmdOrCtrl+N', click: action('new') }, { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: action('open') }, { type: 'separator' }, { label: 'Save', accelerator: 'CmdOrCtrl+S', click: action('save') }, { label: 'Save As…', accelerator: 'CmdOrCtrl+Shift+S', click: action('save-as') }, { type: 'separator' }, { label: 'Export PDF…', click: action('export-pdf') }, { type: 'separator' }, { label: 'Close', click: () => closeWindow(win) }] });
-  menus.push({ label: 'Edit', submenu: [{ label: 'Undo', accelerator: 'CmdOrCtrl+Z', click: action('undo') }, { label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', click: action('redo') }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }, { type: 'separator' }, { label: 'Preferences…', click: action('preferences') }] });
-  menus.push({ label: 'View', submenu: [{ role: 'togglefullscreen' }, { type: 'separator' }, { label: 'Performance Diagnostics', accelerator: 'CmdOrCtrl+Shift+I', click: action('performance-diagnostics') }] });
-  Menu.setApplicationMenu(Menu.buildFromTemplate(menus));
+  menus.push({ label: 'File', submenu: [{ label: 'New Project', accelerator: 'CmdOrCtrl+N', click: action('new') }, { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: action('open') }, { type: 'separator' }, { label: 'Save', accelerator: 'CmdOrCtrl+S', id: 'save', click: action('save') }, { label: 'Save As…', accelerator: 'CmdOrCtrl+Shift+S', id: 'save-as', click: action('save-as') }, { type: 'separator' }, { label: 'Export PDF…', id: 'export-pdf', click: action('export-pdf') }, { type: 'separator' }, { label: 'Close', click: () => closeWindow(win) }] });
+  menus.push({ label: 'Edit', submenu: [{ label: 'Undo', accelerator: 'CmdOrCtrl+Z', id: 'undo', click: action('undo') }, { label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', id: 'redo', click: action('redo') }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }, { type: 'separator' }, { label: 'Preferences…', click: action('preferences') }] });
+  const {createGuardedReloadMenu}=require('./guarded-reload.cjs');
+  const reloadMenu=createGuardedReloadMenu({app,platform:process.platform,env:process.env,getWindow:()=>win,canReload:()=>!dirty&&!closePrompt&&!quitRequested&&!guardedQuit.pending(),pageURL});
+  menus.push({ label: 'View', submenu: [{ role: 'togglefullscreen' }, { type: 'separator' }, { label: 'Performance Diagnostics', accelerator: 'CmdOrCtrl+Shift+I', click: action('performance-diagnostics') }, ...reloadMenu] });
+  const commandItem = (label,id) => ({label,id,click:()=>{if(commandEnabled(id,menuState))action(id)();}});
+  const fileMenu = menus.find(m=>m.label==='File').submenu;
+  const pdfItem = fileMenu.find(i=>i.id==='export-pdf');
+  fileMenu.splice(fileMenu.indexOf(pdfItem),1,
+    {label:'Import',submenu:[commandItem('Image as Layer…','import-image'),commandItem('Audio…','import-audio')]},
+    {label:'Export',submenu:[commandItem('Animatic…','export-animatic'),pdfItem,commandItem('Current Panel PNG…','export-png'),commandItem('Camera View PNG…','export-camera-png'),commandItem('Camera Overlay PNG…','export-overlay-png')]});
+  fileMenu.splice(2,0,{label:'Open Recent',id:'open-recent-menu',submenu:[]});
+  const closeItem = fileMenu.find(i=>i.label==='Close');
+  closeItem.label='Close Project'; closeItem.accelerator='CmdOrCtrl+W';
+  if(process.platform==='darwin'){
+    const editMenu=menus.find(m=>m.label==='Edit').submenu;
+    const prefIndex=editMenu.findIndex(i=>i.label==='Preferences…');
+    const [preferencesItem]=editMenu.splice(prefIndex,1);
+    if(editMenu.at(-1)?.type==='separator')editMenu.pop();
+    preferencesItem.accelerator='Cmd+,';
+    menus[0].submenu.splice(1,0,preferencesItem);
+    menus[0].submenu.splice(menus[0].submenu.findIndex(i=>i.role==='hideOthers')+1,0,{role:'unhide'});
+  }
+  const viewMenu = menus.find(m=>m.label==='View').submenu;
+  viewMenu.unshift(...[['Drawing','workspace-drawing'],['Panel','workspace-panel'],['Timeline','workspace-timeline'],['Pitch','workspace-pitch'],['Zoom In','zoom-in'],['Zoom Out','zoom-out'],['Fit Canvas','fit-canvas'],['Safe Area Guides','safe-area'],['Onion Skin','onion-toggle']].map(([label,id])=>commandItem(label,id)),{type:'separator'});
+  const onionIndex=viewMenu.findIndex(i=>i.id==='onion-toggle');
+  viewMenu.splice(onionIndex,1,{label:'Onion Skin',submenu:[commandItem('Show / Hide','onion-toggle'),...['backward','forward'].map(d=>({label:d==='backward'?'Previous Panels':'Next Panels',submenu:Array.from({length:6},(_,n)=>commandItem(String(n),`onion-${d}-${n}`))}))]});
+  menus.push({label:"Storyboard",submenu:[...[["New Scene","new-scene"],["New Panel","new-panel"],["Duplicate Panel","duplicate-panel"],["Delete Panel","delete-panel"],["Rename Scene…","rename-scene"],["Rename Panel…","rename-panel"],["Change Panel Duration…","panel-duration"],["Add Transition","add-transition"],["Edit Selected Transition","edit-transition"],["Remove Selected Transition","remove-transition"]].map(([label,id])=>commandItem(label,id))]});
+  menus.push({label:"Layer",submenu:[...[["New Vector Layer","new-vector-layer"],["New Bitmap Layer","new-bitmap-layer"],["Rename Layer…","rename-layer"],["Delete Layer","delete-layer"],["Move Up","layer-up"],["Opacity…","layer-opacity"],["Lock / Unlock","layer-lock"],["Show / Hide","layer-visibility"],["Flatten to Bitmap","flatten-layer"]].map(([label,id])=>commandItem(label,id))]});
+  menus.push({label:"Camera",submenu:[...[["Select Camera Tool","camera-select-tool"],["Select IN","camera-in"],["Select OUT","camera-out"],["Add Intermediate Keyframe","camera-add-key"],["Delete Selected Keyframe","camera-delete-key"]].map(([label,id])=>commandItem(label,id)),{label:'Reset Camera',submenu:[commandItem('Selected Keyframe','camera-reset-key'),commandItem('Panel','camera-reset-panel'),commandItem('Scene','camera-reset-scene')]}]});
+  menus.push({label:"Tools",submenu:[...[["Select","tool-select"],["Select Color","tool-select-color"],["Brush","tool-brush"],["Pencil","tool-pencil"],["Contour","tool-contour"],["Pencil Editor","tool-pencil-editor"],["Eraser","tool-eraser"],["Paint Bucket","tool-bucket"],["Shape","tool-shape"],["Text","tool-text"],["Color Picker","tool-picker"],["Hand / Pan","tool-hand"],["Zoom","tool-zoom"],["Rotate View","tool-rotate-view"],["Camera","tool-camera"]].map(([label,id])=>commandItem(label,id))]});
+  menus.push({label:'Window',submenu:[{role:'minimize'},{role:'zoom'},{role:'front'}]});
+  menus.push({label:'Help',submenu:[commandItem('Storyboard Help','help'),commandItem('Keyboard Shortcuts','keyboard-shortcuts')]});
+  const contextualCommands = ["camera-select-tool",...["new-scene","new-panel","duplicate-panel","delete-panel","rename-scene","rename-panel","panel-duration","add-transition","edit-transition","remove-transition","new-vector-layer","new-bitmap-layer","rename-layer","delete-layer","layer-up","layer-opacity","layer-lock","layer-visibility","flatten-layer","tool-camera","camera-in","camera-out","camera-add-key","camera-delete-key","tool-select","tool-select-color","tool-brush","tool-pencil","tool-contour","tool-pencil-editor","tool-eraser","tool-bucket","tool-shape","tool-text","tool-picker","tool-hand","tool-zoom","tool-rotate-view","camera-reset-key","camera-reset-panel","camera-reset-scene"],'save','save-as','export-pdf','undo','redo','clear-recent','import-audio','export-animatic','export-png','export-camera-png','export-overlay-png','workspace-drawing','workspace-panel','workspace-timeline','workspace-pitch','zoom-in','zoom-out','fit-canvas','safe-area','onion-toggle','help','keyboard-shortcuts','import-image',...['backward','forward'].flatMap(d=>Array.from({length:6},(_,n)=>`onion-${d}-${n}`))];
+  for (const menu of menus) for (const item of menu.submenu) {
+    if (item.id && contextualCommands.includes(item.id)) item.enabled = false;
+  }
+  const nativeMenu = Menu.buildFromTemplate(menus);
+  let recentSignature = null;
+  function refreshMenuState() {
+    const recentMenu = nativeMenu.getMenuItemById('open-recent-menu');
+    const signature = JSON.stringify(recentFiles.map(({id,name})=>[id,name]));
+    if (recentMenu && signature !== recentSignature) {
+      recentSignature = signature;
+      const submenu = new Menu();
+      for (const {id,name} of recentFiles) submenu.append(new MenuItem({label:name.replace(/&/g,'&&'),click:()=>{if(commandEnabled('open',menuState)&&recentFiles.some(f=>f.id===id))action('open-recent:'+id)();}}));
+      if (!recentFiles.length) submenu.append(new MenuItem({label:'No Recent Projects',enabled:false}));
+      submenu.append(new MenuItem({type:'separator'}));
+      submenu.append(new MenuItem({label:'Clear Recent Projects…',id:'clear-recent',click:action('clear-recent')}));
+      recentMenu.submenu = submenu;
+      Menu.setApplicationMenu(nativeMenu);
+    }
+    if (recentMenu) recentMenu.enabled = commandEnabled('open',menuState);
+    for (const id of contextualCommands) {
+      const item = nativeMenu.getMenuItemById(id);
+      if (item) item.enabled = commandEnabled(id, menuState);
+    }
+  }
+  Menu.setApplicationMenu(nativeMenu);
+  refreshMenuState();
   function createWindow() {
     win = new BrowserWindow({ width: 1500, height: 1000, minWidth: 1100, minHeight: 740, backgroundColor: '#101821', title: metadata.name, icon: path.join(__dirname, '../dist/innovent-icon.png'), webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (event) => event.preventDefault());
-    win.loadFile(pagePath);
     const thisWindow = win;
     // Production exports activate only with a verified, bundled macOS encoder.
     // Developer test mode remains opt-in and cannot bypass packaged runtime validation.
@@ -98,16 +184,38 @@ app.whenReady().then(async () => {
       try { packagedEncoder(process.resourcesPath); productionExportReady = true; }
       catch (error) { console.error('[R1.2] Bundled FFmpeg unavailable:', error.message); }
     }
-    const exportOptIn = app.isPackaged ? productionExportReady : testExportOptIn;
-    const isolatedExportRuntime = exportOptIn
-      ? createIsolatedElectronExportHarness({ipcMain, window: thisWindow, pageURL, windowIsUsable, registry: exportProjects, resourcesPath: process.resourcesPath, dialog, enabled: true})
+    const legacyExportOptIn = app.isPackaged ? productionExportReady : testExportOptIn;
+    const guardedProductionAuthorized = app.isPackaged && formatPolicy.capabilities.mp4 && formatPolicy.capabilities.mov;
+    const exportOptIn = app.isPackaged ? guardedProductionAuthorized : testExportOptIn;
+    const isolatedExportRuntime = legacyExportOptIn
+      ? createIsolatedElectronExportHarness({ipcMain, window: thisWindow, pageURL, windowIsUsable, registry: exportProjects, resourcesPath: process.resourcesPath, dialog, formatPolicy:legacyFormatPolicy, enabled: true})
       : createIsolatedExportRuntime({ipcMain, window: thisWindow, pageURL, windowIsUsable});
-    thisWindow.webContents.on('did-finish-load', () => {
-      if (exportOptIn && windowIsUsable(thisWindow)) thisWindow.webContents.send('isolated-export:available', true);
+    // Separate opt-in for the guarded route; legacy developer WebM remains independent.
+    const guardedRequested = guardedRouteRequested({isPackaged:app.isPackaged,platform:process.platform,testExportOptIn,env:process.env});
+    const {createGuardedDocumentLifecycle}=require('./guarded-document-lifecycle.cjs');
+    const lifecycle=createGuardedDocumentLifecycle({
+      window:thisWindow,recovery:guardedRecovery,
+      createRuntime:live=>createGuardedWindowExport({ipcMain,window:thisWindow,pageURL,windowIsUsable:w=>live()&&windowIsUsable(w),isPackaged:app.isPackaged,platform:process.platform,developmentOptIn:guardedRequested,productionAuthorized:guardedProductionAuthorized,capabilities:formatPolicy.capabilities,resourcesPath:process.resourcesPath}),
+      createPreparation:(runtime,live)=>createGuardedPreparation({runtime,dialog,window:thisWindow,authenticate:event=>assertTrustedSender(event,thisWindow,pageURL,w=>live()&&windowIsUsable(w))}),
+      onBinding:binding=>{if(win===thisWindow)guardedPreparation=binding;},
+      onError:error=>console.error('[Guarded export] Document lifecycle failed:',error?.name??'Error')
     });
-    thisWindow.on('closed', () => { void isolatedExportRuntime.dispose().catch(() => {}); });
+    publishExportCapabilities = () => {
+      if (!windowIsUsable(thisWindow)||win!==thisWindow) return;
+      thisWindow.webContents.send('isolated-export:available', legacyExportOptIn && testExportOptIn);
+      thisWindow.webContents.send('guarded-export:route', Boolean(guardedRequested));
+      const binding=lifecycle.binding();
+      const publish=ready=>{
+        if(win!==thisWindow||!windowIsUsable(thisWindow)||binding!==lifecycle.binding())return;
+        thisWindow.webContents.send('isolated-export:capabilities',guardedRouteCapabilities({requested:guardedRequested,ready,exportOptIn,capabilities:formatPolicy.capabilities}));
+      };
+      publish(false);
+      if(binding)void binding.then(preparation=>publish(!!preparation)).catch(()=>publish(false));
+    };
+    thisWindow.webContents.on('did-finish-load', publishExportCapabilities);
+    thisWindow.on('closed', () => { void isolatedExportRuntime.dispose().catch(error => console.error('[Export] Window cleanup failed:', error?.name ?? 'Error')); });
     thisWindow.on('closed', () => {
-      if (win === thisWindow) win = null;
+      if (win === thisWindow) { win = null; menuState = normalizeState(null); refreshMenuState(); }
       closePrompt = false;
       if (quitRequested) app.quit();
     });
@@ -136,8 +244,9 @@ app.whenReady().then(async () => {
         }
       })();
     });
+    void thisWindow.loadFile(pagePath);
   }
   createWindow();
-  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) { currentPath = null; dirty = false; createWindow(); } });
+  app.on('activate', () => { if (!guardedQuit.pending() && BrowserWindow.getAllWindows().length === 0) { currentPath = null; dirty = false; createWindow(); } });
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

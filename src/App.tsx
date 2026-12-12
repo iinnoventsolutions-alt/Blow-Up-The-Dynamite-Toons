@@ -10,8 +10,11 @@ const PdfExportDialog=lazy(()=>import('./PdfExportDialog'));
 const PerformanceDiagnostics=lazy(()=>import('./PerformanceDiagnostics'));
 import { browserRecent,clearBrowserRecent,rememberBrowserProject,browserRecovery,snapshotBrowserProject,clearBrowserRecovery } from './browser-store';
 import { exportAnimatic } from './animatic-export';
-import {exportFormats,exportProfile,DESKTOP_ENCODED_OUTPUT_MAX_BYTES} from './export-capabilities';
+import {unifiedExportRoute} from './unified-export-route';
+import {guardedDialogExport,PublishedCleanupPending,ExportCleanupPending} from './guarded-dialog-export';
+import {exportFormats,exportProfile,extendedExportProfile,exportFormatStatus,EXTENDED_EXPORT_MAX_SECONDS,EXTENDED_EXPORT_MAX_FRAMES,GUARDED_EXPORT_MAX_SECONDS,GUARDED_EXPORT_MAX_FRAMES,GUARDED_ENCODED_OUTPUT_MAX_BYTES,type ExportFormat,type ExportCapabilities,DESKTOP_ENCODED_OUTPUT_MAX_BYTES} from './export-capabilities';
 import { attachIsolatedStoryboardRenderer } from './isolated-electron-renderer';
+import {createStaticFrameCache,type StaticFrameCache} from './static-frame-cache';
 import AudioProperties from './AudioProperties';
 import type { AudioSelection } from './AudioLanes';
 import { audioContext, importAudio, releaseUnusedAudio } from './audio-engine';
@@ -68,14 +71,21 @@ export default function App() {
   // FFmpeg sessions may start; normal Export Animatic remains unchanged.
   const [ffmpegAvailable, setFfmpegAvailable] = useState(false);
   useEffect(() => window.desktop?.isolatedExport?.onAvailability(setFfmpegAvailable), []);
+  const [guardedRoute,setGuardedRoute]=useState(false);
+  useEffect(()=>window.desktop?.guardedExport?.onRoute(setGuardedRoute),[]);
+  const [capabilities,setCapabilities]=useState<ExportCapabilities>({webm:true,mp4:false,mov:false});
+  const [selectedFormat,setSelectedFormat]=useState<ExportFormat>('webm');
+  const [activeExportFormat,setActiveExportFormat]=useState<ExportFormat>('webm');
+  useEffect(()=>window.desktop?.isolatedExport?.onCapabilities?.(setCapabilities),[]);
   const isolatedProjectRef = useRef<Project | null>(null);
   const isolatedExportSnapshotRef = useRef<Project | null>(null);
+  const isolatedFrameCacheRef = useRef<StaticFrameCache | null>(null);
   isolatedProjectRef.current = project ?? null;
   useEffect(() => {
     const channel = window.desktop?.isolatedExport;
     if (!channel) return;
-    return attachIsolatedStoryboardRenderer(channel, () => isolatedExportSnapshotRef.current ?? isolatedProjectRef.current);
-  }, []);
+    return attachIsolatedStoryboardRenderer(channel, () => isolatedExportSnapshotRef.current ?? isolatedProjectRef.current,capabilities.mp4&&capabilities.mov,p=>p===isolatedExportSnapshotRef.current?isolatedFrameCacheRef.current??undefined:undefined);
+  }, [capabilities.mp4,capabilities.mov]);
   const [inspectorTab, setInspectorTab] = useState<'Tools'|'Camera'|'Panel'|'Layers'>('Panel');
   const [maskOutsideCamera,setMaskOutsideCamera] = useState(false);
   const [cameraClipboard,setCameraClipboard] = useState<PanelCameraClipboard|null>(null);
@@ -95,6 +105,9 @@ export default function App() {
   const [audioSelection,setAudioSelection]=useState<AudioSelection|null>(null),[importingAudio,setImportingAudio]=useState(false);
   useEffect(()=>{if(project)releaseUnusedAudio(project.audioAssets);},[project]);
   const audioInput=useRef<HTMLInputElement>(null);
+  const guardedRecovery=useRef<string|null>(null);
+  const [guardedProgressLabel,setGuardedProgressLabel]=useState<string|null>(null);
+  const [guardedCancelling,setGuardedCancelling]=useState(false);
   const [exportProgress,setExportProgress]=useState<number|null>(null),exportAbort=useRef<AbortController|null>(null);
   const [showExportFormats,setShowExportFormats]=useState(false);
   const [transitionId,setTransitionId]=useState('');
@@ -127,6 +140,40 @@ export default function App() {
   useEffect(()=>{if(project&&preferences.rememberWorkspace)try{localStorage.setItem('iinnovent.workspace',workspace);}catch{}},[workspace,project?.id,preferences.rememberWorkspace]);
   useEffect(() => { try { localStorage.setItem('innovent.preferences', JSON.stringify(preferences)); } catch { report('Preferences could not be stored on this device.'); } }, [preferences]);
   useEffect(() => { window.desktop?.setDirty(dirty); }, [dirty]);
+  useEffect(() => {
+    let previous = '';
+    const start=scene&&panel?localPanelStart(scene,panel):0;
+    const cameraState=scene&&panel?scene.sequentialCamera?.panels[panel.id]:undefined;
+    const keys=cameraState?.mode==='animated'?cameraState.keys:[];
+    const endpoint=activeCameraTarget?.endpoint??null;
+    const local=cameraEditFrame-start;
+    const currentLocal=Math.floor(cameraFrame-start);
+    const intermediate=!!panel&&endpoint==='intermediate'&&keys.some(k=>k.frame===local&&local>0&&local<panel.duration-1);
+    const legacyKey=!!scene?.camera.some(k=>k.frame===cameraEditFrame);
+    const canDeleteCameraKey=!!panel&&(scene?.sequentialCamera?intermediate||(endpoint==='out'&&keys.some(k=>k.frame===panel.duration-1)):legacyKey);
+    const canResetCameraKey=!!panel&&(scene?.sequentialCamera?(endpoint==='in'&&scene.panels[0]?.id===panel.id)||(endpoint==='out'&&cameraState?.mode==='animated')||intermediate||cameraState?.mode==='static'||cameraState?.mode==='break':legacyKey);
+    const publish = () => {
+      const state = {
+      project: !!project, busy: busy || busyRef.current || importingAudio || exportProgress !== null,
+      modal: !!document.querySelector('dialog[open]') || showNew || showPreferences || showHelp || showPdf || showExportFormats || showMove || !!confirm,
+      playing, canUndo: !!history?.past.length, canRedo: !!history?.future.length, hasRecent: recent.length > 0,
+      hasPanel:!!panel,hasLayer:!!layer,canDeletePanel:!!scene&&scene.panels.length>1,
+      canAddTransition:!!project&&!!panel&&panel.duration>=2&&allPanels(project).at(-1)?.panel.id!==panel.id,
+      hasTransition:!!transition,canDeleteLayer:!!layer&&!layer.locked&&!!panel&&panel.layers.length>1,
+      canMoveLayer:!!layer&&!!panel&&panel.layers.at(-1)?.id!==layer.id,
+      canFlattenLayer:!!layer&&!layer.locked&&layer.kind!=='bitmap',
+      canAddCameraKey:!!panel&&cameraState?.mode==='animated'&&currentLocal>0&&currentLocal<panel.duration-1&&!keys.some(k=>k.frame===currentLocal),
+      canDeleteCameraKey,canResetCameraKey
+      };
+      const signature = JSON.stringify(state);
+      if (signature !== previous) { previous = signature; window.desktop?.setMenuState?.(state); }
+    };
+    if (!window.desktop?.setMenuState) return;
+    publish();
+    const observer = new MutationObserver(publish);
+    observer.observe(document.body, {subtree:true,childList:true,attributes:true,attributeFilter:['open']});
+    return () => observer.disconnect();
+  }, [project, busy, importingAudio, exportProgress, showNew, showPreferences, showHelp, showPdf, showExportFormats, showMove, confirm, playing, history, recent, panel, scene, layer, transition, cameraFrame, cameraEditFrame, activeCameraTarget]);
   useEffect(() => { const timer = setTimeout(() => setMessage(''), 7000); return () => clearTimeout(timer); }, [message]);
   useEffect(() => {
     const prevent = (event: BeforeUnloadEvent) => { if (latest.current && serializeProject(latest.current) !== savedRef.current) { event.preventDefault(); event.returnValue = ''; } };
@@ -225,11 +272,101 @@ export default function App() {
   const historyAction = (direction: 'undo' | 'redo') => { const h = historyRef.current; if (h) { const next = direction === 'undo' ? undo(h) : redo(h); historyRef.current = next; latest.current = next.present; setHistory(next); setPlaying(false); } };
   useEffect(() => { if (!project) return; if (!findPanel(project, selectedId)) setSelectedId(allPanels(project)[0].panel.id); if (panel && !panel.layers.some(l => l.id === layerId)) setLayerSelection(prev => ({ ...prev, [panel.id]: panel.layers.at(-1)!.id })); }, [project, selectedId, layerId]);
   const actions = useRef<(action: string) => void>(() => {});
-  actions.current = (action) => { if (document.querySelector('dialog[open]')) return; if (action === 'new') void beginNew(); if (action === 'open') void open(); if (action === 'save') void save(); if(action==='export-pdf'&&project){setPlaying(false);setShowPdf(true);} if (action === 'save-as') void save(true); if (action === 'save-and-close') void save(false, true); if (action === 'undo' || action === 'redo') historyAction(action); if (action === 'preferences') setShowPreferences(true); if(action==='performance-diagnostics')setShowPerformance(v=>!v); if (action === 'toggle-play') togglePlay(); };
+  actions.current = (action) => { if (document.querySelector('dialog[open]')) return; if (action === 'new') void beginNew(); if (action === 'open') void open(); if (action === 'save') void save(); if(action==='export-pdf'&&project){setPlaying(false);setShowPdf(true);} if (action === 'save-as') void save(true); if (action === 'save-and-close') void save(false, true); if (action === 'undo' || action === 'redo') historyAction(action); if (action === 'preferences') setShowPreferences(true); if(action==='performance-diagnostics')setShowPerformance(v=>!v); if (action === 'toggle-play') togglePlay();
+    if (action === 'help' || action === 'keyboard-shortcuts') { setHelpCategory(action === 'help' ? 'All' : 'Drawing'); setShowHelp(true); }
+    if (busyRef.current || busy || importingAudio || exportProgress !== null) return;
+    if (action.startsWith('open-recent:')) { const id = action.slice(12); if (recent.some(entry=>entry.id===id)) void open(id); return; }
+    if (action === 'clear-recent') void clearRecent();
+    if (!project) return;
+    if (action === 'export-animatic') { setSelectedFormat('webm'); setShowExportFormats(true); }
+    if (action === 'export-png') void exportPNG();
+    if (action === 'export-camera-png') void exportPNG('camera');
+    if (action === 'export-overlay-png') void exportPNG('overlay');
+    const target = ({'workspace-drawing':'Drawing','workspace-panel':'Panel','workspace-timeline':'Timeline','workspace-pitch':'Pitch'} as Record<string, Workspace>)[action];
+    if (target) { setPlaying(false); setDrawingPreview(false); setWorkspace(target); if (target === 'Pitch' && panel) { const ps = allPanels(project), index = ps.findIndex(p => p.panel.id === panel.id); setPlayFrame(ps.slice(0,index).reduce((n,p)=>n+p.panel.duration,0)); } }
+    if (action === 'zoom-in') setZoom(z=>Math.min(3,z+0.25));
+    if (action === 'zoom-out') setZoom(z=>Math.max(0.25,z-0.25));
+    if (action === 'fit-canvas') { setZoom(1); setViewRotation(0); setCanvasReset(n=>n+1); }
+    if (action === 'safe-area') setPreferences(p=>({...p,guides:!p.guides}));
+    if (action === 'onion-toggle') setOnion(o=>({...o,enabled:!o.enabled}));
+    if (action === 'import-audio') audioInput.current?.click();
+    if (action === 'import-image') imageInput.current?.click();
+    if (playing) return;
+    if (action === 'new-scene') addScene();
+    if (action === 'new-panel') addPanel();
+    if (action === 'duplicate-panel') duplicateActivePanel();
+    if (action === 'delete-panel') void removePanel();
+    if (action === 'add-transition' && panel && panel.duration >= 2 && allPanels(project).at(-1)?.panel.id !== panel.id) createTransition();
+    if (action === 'remove-transition' && transition) deleteTransition();
+    if (action === 'new-vector-layer') addLayer(panel?.id,'vector');
+    if (action === 'new-bitmap-layer') addLayer(panel?.id,'bitmap');
+    if (['rename-scene','rename-panel','panel-duration','rename-layer','layer-opacity'].includes(action)) {
+      setAudioSelection(null); setTransitionId('');
+      const layerField = action==='rename-layer'||action==='layer-opacity';
+      setInspectorTab(layerField?'Layers':'Panel');
+      const selectedLayerId=layer?.id;
+      requestAnimationFrame(()=>{
+        const label=action==='rename-scene'?'Scene name':action==='rename-panel'?'Panel name':action==='layer-opacity'?'Layer opacity':'';
+        const field=action==='rename-layer'
+          ? Array.from(document.querySelectorAll<HTMLInputElement>('.layer-row.active input')).find(input=>!!selectedLayerId)
+          : label ? document.querySelector<HTMLInputElement>('input[aria-label="'+label+'"]')
+          : document.querySelector<HTMLInputElement>('.inspector-scroll input:not([aria-label="Scene name"]):not([aria-label="Panel name"])');
+        field?.focus(); if(field?.type==='text')field.select();
+      });
+    }
+    if (action==='edit-transition' && transition) setAudioSelection(null);
+    if (layer && panel) {
+      if(action==='layer-lock') editLayer(l=>{l.locked=!l.locked;});
+      if(action==='layer-visibility') editLayer(l=>{l.visible=!l.visible;});
+      if(action==='layer-up' && panel.layers.at(-1)?.id!==layer.id) editPanel(p=>{const n=p.layers.findIndex(l=>l.id===layer.id);if(n>=0&&n<p.layers.length-1)[p.layers[n],p.layers[n+1]]=[p.layers[n+1],p.layers[n]];});
+      if(action==='delete-layer' && !layer.locked && panel.layers.length>1) void (async()=>{if(await ask(`Delete layer “${layer.name}”? You can undo this.`))editPanel(p=>{if(p.layers.length>1&&p.layers.some(l=>l.id===layer.id&&!l.locked))p.layers=p.layers.filter(l=>l.id!==layer.id);},panel.id);})();
+      if(action==='flatten-layer' && !layer.locked && layer.kind!=='bitmap') void (async()=>{try{const bitmap=await flattenLayer(layer,project);if(latest.current?.id!==project.id)return;editPanel(p=>{const n=p.layers.findIndex(l=>l.id===layer.id);if(n>=0&&!p.layers[n].locked)p.layers[n]=bitmap;},panel.id);}catch(e){report((e as Error).message);}})();
+    }
+    if (action.startsWith('camera-') && scene && panel) {
+      setAudioSelection(null);setTransitionId('');setWorkspace('Drawing');setTool('camera');setInspectorTab('Camera');setDrawingPreview(false);
+      const start=localPanelStart(scene,panel), end=start+panel.duration-1;
+      const state=scene.sequentialCamera?.panels[panel.id];
+      const keys=state?.mode==='animated'?state.keys:[];
+      const endpoint=activeCameraTarget?.endpoint??null;
+      const local=cameraEditFrame-start;
+      const intermediate=endpoint==='intermediate'&&keys.some(k=>k.frame===local&&local>0&&local<panel.duration-1);
+      const first=scene.panels[0]?.id===panel.id;
+      const canDelete=scene.sequentialCamera?intermediate||(endpoint==='out'&&keys.some(k=>k.frame===panel.duration-1)):scene.camera.some(k=>k.frame===cameraEditFrame);
+      const canReset=scene.sequentialCamera?(endpoint==='in'&&first)||(endpoint==='out'&&state?.mode==='animated')||intermediate||state?.mode==='static'||state?.mode==='break':canDelete;
+      if(action==='camera-in'||action==='camera-out'){
+        const edge=action==='camera-in'?'in':'out', frame=edge==='in'?start:end;
+        seek(sceneStart(project,scene)+frame);
+        if(!scene.sequentialCamera||edge==='out'||first)setCameraTarget({panelId:panel.id,endpoint:edge,frame});
+      }
+      if(action==='camera-add-key'&&state?.mode==='animated'){
+        const frame=Math.floor(cameraFrame-start);
+        if(frame>0&&frame<panel.duration-1&&!keys.some(k=>k.frame===frame))try{installEdit(setSequentialIntermediateKey(latest.current!,scene.id,panel.id,frame));setPlayFrame(playFrame);}catch(e){report((e as Error).message);}
+      }
+      if(action==='camera-delete-key'&&canDelete)void(async()=>{try{
+        if(scene.sequentialCamera&&endpoint==='out'&&!(await ask('Delete this explicit OUT key? Downstream panels may inherit a different final pose. You can undo this.')))return;
+        if(latest.current?.id!==project.id)return;
+        installEdit(deleteCameraKeyframe(latest.current,scene.id,panel.id,endpoint,cameraEditFrame));setCameraTarget(null);
+      }catch(e){report((e as Error).message);}})();
+      if(action==='camera-reset-key'||action==='camera-reset-panel'||action==='camera-reset-scene')void(async()=>{try{
+        const scope=action==='camera-reset-key'?'key':action==='camera-reset-panel'?'panel':'scene';
+        if(scope==='key'&&!canReset)return;
+        if(scope==='scene'&&!(await ask('Reset the entire scene camera to the default framing? All scene camera animations will be cleared. You can undo this.')))return;
+        if(latest.current?.id!==project.id)return;
+        installEdit(resetCameraScope(latest.current,scene.id,panel.id,scope,endpoint,cameraEditFrame));setCameraTarget(null);
+      }catch(e){report((e as Error).message);}})();
+    }
+    const menuTool = action==='camera-select-tool'?'camera':action.startsWith('tool-') ? action.slice(5) : '';
+    if (['select','select-color','brush','pencil','contour','pencil-editor','eraser','bucket','shape','text','picker','hand','zoom','rotate-view','camera'].includes(menuTool)) {
+      const t = menuTool as Tool;
+      setTool(t); setInspectorTab(t==='camera'?'Camera':'Tools'); setAudioSelection(null); setDrawingPreview(false); setPlaying(false); setWorkspace('Drawing');
+    }
+    const onionCount = /^onion-(backward|forward)-([0-5])$/.exec(action);
+    if (onionCount) setOnion(o=>({...o,[onionCount[1]]:Number(onionCount[2])}));
+ };
   useEffect(() => { const unsubscribe = window.desktop?.onAction(action => actions.current(action)); window.desktop?.rendererReady(); return unsubscribe; }, []);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLElement && (e.target.matches('input, textarea, select') || e.target.isContentEditable)) { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); (e.target as HTMLElement).blur(); actions.current(e.shiftKey ? 'save-as' : 'save'); } return; }
+      if (e.target instanceof HTMLElement && (e.target.matches('input, textarea, select') || e.target.isContentEditable)) { if (!window.desktop && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); (e.target as HTMLElement).blur(); actions.current(e.shiftKey ? 'save-as' : 'save'); } return; }
       if (e.metaKey || e.ctrlKey) { const action = { s: e.shiftKey ? 'save-as' : 'save', o: 'open', n: 'new', z: e.shiftKey ? 'redo' : 'undo' }[e.key.toLowerCase()]; if (action && !window.desktop) { e.preventDefault(); actions.current(action); } return; }
       if (document.querySelector('dialog[open]')) return;
       const t = { v:'select', b:'brush', p:'pencil', t:'text', e:'eraser', f:'bucket', u:'shape', i:'picker', h:'hand', c:'camera', r:'rotate-view', z:'zoom' }[e.key.toLowerCase()] as Tool | undefined; if (t) { setTool(t); if(workspace==='Drawing'){setAudioSelection(null);setDrawingPreview(false);setPlaying(false);} }
@@ -240,7 +377,7 @@ export default function App() {
   useAudioPlayback(project,playing,playFrame,frame=>{setPlayFrame(frame);if(project)setSelectedId(panelAtFrame(project,frame).panel.id);},()=>setPlaying(false),report);
   const addPanel = () => { if (!scene) return; const p = makePanel(nextName('Panel',scene.panels.map(p=>p.name),preferences.panelDigits), project!.fps); p.duration = preferences.defaultSeconds * project!.fps;p.layers[0].kind=preferences.defaultLayerKind; edit(draft => draft.scenes.find(s => s.id === scene.id)!.panels.push(p)); select(p.id); };
   const addScene = () => { if (!project) return; const s = makeScene(nextName('Scene',project.scenes.map(s=>s.name),preferences.sceneDigits,preferences.sceneIncrement), project.fps); s.panels[0].name=nextName('Panel',[],preferences.panelDigits);s.panels[0].layers[0].kind=preferences.defaultLayerKind;s.panels[0].duration = preferences.defaultSeconds * project.fps; edit(draft => { if (draft.scenes.every(existing=>!!existing.sequentialCamera)) { s.sequentialCamera={version:1,panels:{}}; draft.schemaVersion=5; } draft.scenes.push(s); }); select(s.panels[0].id); };
-  const addLayer = (id = panel?.id) => { const found = project && findPanel(project, id!); if (!found) return; const l = makeLayer(`Layer ${found.panel.layers.length + 1}`,newLayerKind); editPanel(p => p.layers.push(l), id); select(id!, l.id); };
+  const addLayer = (id = panel?.id, kind = newLayerKind) => { const found = project && findPanel(project, id!); if (!found) return; const l = makeLayer(`Layer ${found.panel.layers.length + 1}`,kind); editPanel(p => p.layers.push(l), id); select(id!, l.id); };
   const removePanel = async () => {if(!panel||!project)return;if(scene!.panels.length<=1){report('Keep at least one panel per scene.');return;}if(await ask(`Delete “${panel.name}” and its layers? Its camera keys are removed; remaining camera motion and absolute audio times are preserved. You can undo this.`)){try{installEdit(removeStoryboardPanel(historyRef.current!.present,panel.id));}catch(e){report((e as Error).message);}}};
   const duplicateActivePanel=()=>{if(!panel||!project)return;try{const next=duplicateStoryboardPanel(project,panel.id);installEdit(next.project);select(next.panelId);}catch(e){report((e as Error).message);}};
   const installEdit = (next: Project) => {const h=historyRef.current;if(!h)return;const previousText=projectText(h.present),nextText=projectText(next);if(previousText===nextText)return;transitionNotice(h.present,next);const committed=commitChanged(h,next,preferences.undoLevels);historyRef.current=committed;latest.current=next;setHistory(committed);setPlaying(false);setPlayFrame(panelStart(next,selectedId));};
@@ -285,11 +422,13 @@ export default function App() {
   const importAudioFiles=async(files:File[])=>{if(!files.length||!latest.current||busyRef.current)return;const id=latest.current.id,fps=latest.current.fps,start=playFrame,trackId=audioSelection?.trackId;busyRef.current=true;setImportingAudio(true);setPlaying(false);try{const assets:Awaited<ReturnType<typeof importAudio>>[]=[];for(const file of files){assets.push(await importAudio(file,fps));if([...latest.current!.audioAssets,...assets].reduce((n,a)=>n+a.duration*audioContext().sampleRate*a.channels*4,0)>512*1024*1024)throw new Error('This import would exceed the 512 MB decoded-audio budget. Use shorter or fewer files.');}if(latest.current?.id!==id||latest.current.fps!==fps)throw new Error('Project changed during audio import. Import again into the current project.');if([...latest.current.audioAssets,...assets].reduce((n,a)=>n+a.duration*audioContext().sampleRate*a.channels*4,0)>512*1024*1024)throw new Error('This import would exceed the 512 MB decoded-audio budget. Use shorter or fewer files.');let selected:AudioSelection|null=null;const next=editProject(latest.current!,p=>{for(const asset of assets){p.audioAssets.push(asset);let track=trackId?p.audioTracks.find(t=>t.id===trackId):undefined;if(!track){track=makeAudioTrack(asset.name.replace(/\.[^.]+$/,'').slice(0,200));p.audioTracks.push(track);}const clip=makeAudioClip(asset,p.fps,start);track.clips.push(clip);selected={trackId:track.id,clipId:clip.id};}});installEdit(next);if(selected)setAudioSelection(selected);setTransitionId('');report(`${assets.length} audio file(s) imported and embedded in the project.`);}catch(e){releaseUnusedAudio(latest.current?.audioAssets||[]);report((e as Error).message);}finally{busyRef.current=false;setImportingAudio(false);}};
   const deleteAudioTrack=async()=>{if(!audioSelection)return;const id=audioSelection.trackId;if(!preferences.warnDeleteAudio||await ask('Delete this audio track and its clips? You can undo this.')){edit(p=>{p.audioTracks=p.audioTracks.filter(t=>t.id!==id);pruneAudioAssets(p);});setAudioSelection(null);}};
   useEffect(()=>{if(audioSelection&&project&&!project.audioTracks.some(t=>t.id===audioSelection.trackId))setAudioSelection(null);},[project,audioSelection]);
-  const exportVideo=async()=>{if(!project||busyRef.current)return;setPlaying(false);busyRef.current=true;const abort=new AbortController();exportAbort.current=abort;setExportProgress(0);try{const blob=await exportAnimatic(project,abort.signal,setExportProgress),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`${project.title.replace(/[^a-zA-Z0-9 _-]/g,'').slice(0,100)||'Storyboard'}.webm`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);report('Animatic video exported.');}catch(e){report((e as Error).message);}finally{busyRef.current=false;exportAbort.current=null;setExportProgress(null);}};
+  const exportVideo=async()=>{if(!project||busyRef.current)return;setActiveExportFormat('webm');setPlaying(false);busyRef.current=true;const abort=new AbortController();exportAbort.current=abort;setExportProgress(0);let lastProgressAt=performance.now(),lastProgress=0;const updateProgress=(value:number)=>{if(abort.signal.aborted||value<=lastProgress)return;const now=performance.now();if(value<1&&now-lastProgressAt<250)return;lastProgressAt=now;lastProgress=value;setExportProgress(value);};try{const blob=await exportAnimatic(project,abort.signal,updateProgress),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`${project.title.replace(/[^a-zA-Z0-9 _-]/g,'').slice(0,100)||'Storyboard'}.webm`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);report('Animatic video exported.');}catch(e){report((e as Error).message);}finally{busyRef.current=false;exportAbort.current=null;setExportProgress(null);}};
   // Developer-only FFmpeg acceptance path; the existing MediaRecorder export is untouched.
-  const exportVideoFfmpeg = async () => {
+  const exportVideoFfmpeg = async (format:ExportFormat='webm') => {
     const channel = window.desktop?.isolatedExport;
     if (!project || !channel || !window.desktop || busyRef.current) return;
+    if(format!=='webm'&&(!capabilities[format]||!extendedExportProfile(project).eligible))return;
+    setActiveExportFormat(format);
     busyRef.current = true;
     setPlaying(false);
     const abort = new AbortController();
@@ -297,44 +436,79 @@ export default function App() {
     setExportProgress(0);
     const snapshot = structuredClone(project);
     isolatedExportSnapshotRef.current = snapshot;
+    isolatedFrameCacheRef.current = createStaticFrameCache();
     let unsubscribe: (() => void) | undefined;
     let poll: ReturnType<typeof setInterval> | undefined;
     let sessionId: string | undefined;
+    let removeAbortListener: (()=>void)|undefined;
     try {
       // Main validates and owns this snapshot; metadata cannot be forged by export:start.
       resultValue(await window.desktop.snapshot(serializeProject(snapshot)));
       if (abort.signal.aborted) throw new Error('Export cancelled');
-      const outputName = (snapshot.title.replace(/[^a-zA-Z0-9 _-]/g, '').slice(0, 90) || 'Storyboard') + '.webm';
-      const completion = new Promise<{status:'saved' | 'cancelled' | 'failed';error?:string}>((resolve, reject) => {
-        unsubscribe = channel.onComplete(result => {
-          if (result.id === sessionId) resolve(result);
-        });
-        abort.signal.addEventListener('abort', () => reject(new Error('Export cancelled')), {once:true});
+      const outputName = (snapshot.title.replace(/[^a-zA-Z0-9 _-]/g, '').replace(/^[^a-zA-Z0-9]+/,'').slice(0, 90) || 'Storyboard') + '.'+format;
+      const profile=extendedExportProfile(snapshot);
+      type Completion={id:string;status:'saved'|'cancelled'|'failed';error?:string};
+      const early=new Map<string,Completion>();
+      let complete!:(result:Completion)=>void;
+      const completion=new Promise<Completion>(resolve=>{complete=resolve;});
+      unsubscribe=channel.onComplete(result=>{
+        if(result.id===sessionId)complete(result);
+        else if(!sessionId&&early.size<16)early.set(result.id,result);
       });
-      const started = await channel.start({projectId:snapshot.id,width:snapshot.width,height:snapshot.height,fps:snapshot.fps,outputName});
+      const onAbort=()=>{if(sessionId)void channel.cancel(sessionId).catch(()=>{});};
+      abort.signal.addEventListener('abort',onAbort,{once:true});
+      removeAbortListener=()=>abort.signal.removeEventListener('abort',onAbort);
+      const started = await channel.start({projectId:snapshot.id,width:format==='webm'?snapshot.width:profile.outputWidth,height:format==='webm'?snapshot.height:profile.outputHeight,fps:snapshot.fps,outputName,format});
       sessionId = started.id;
-      if (abort.signal.aborted) { await channel.cancel(sessionId); throw new Error('Export cancelled'); }
+      const prior=early.get(sessionId);if(prior)complete(prior);early.clear();
+      if (abort.signal.aborted) await channel.cancel(sessionId);
       poll = setInterval(() => {
         if (!sessionId) return;
         void channel.progress(sessionId).then(value => {
           const progress = value as {progress?:number};
-          if (typeof progress?.progress === 'number') setExportProgress(progress.progress);
+          if (exportAbort.current===abort && typeof progress?.progress === 'number') setExportProgress(progress.progress);
         }).catch(() => {});
       }, 250);
       const result = await completion;
       if (result.status !== 'saved') throw new Error(result.status === 'cancelled' ? 'Export cancelled' : (result.error || 'FFmpeg export failed'));
-      report('FFmpeg WebM video exported.');
+      report('FFmpeg '+format.toUpperCase()+' video exported.');
     } catch (error) {
       if (sessionId && abort.signal.aborted) await channel.cancel(sessionId).catch(() => {});
       report((error as Error).message);
     } finally {
       if (poll) clearInterval(poll);
       unsubscribe?.();
+      removeAbortListener?.();
+      isolatedFrameCacheRef.current?.clear();
+      isolatedFrameCacheRef.current = null;
       isolatedExportSnapshotRef.current = null;
       busyRef.current = false;
       exportAbort.current = null;
       setExportProgress(null);
     }
+  };
+  const exportGuarded = async (format:'mp4'|'mov') => {
+    const channel=window.desktop?.guardedExport;
+    const current=latest.current;
+    if(!guardedRoute||!channel||!current||busyRef.current||!capabilities[format]||!extendedExportProfile(current,true).eligible)return;
+    setActiveExportFormat(format);setPlaying(false);busyRef.current=true;
+    if(guardedRecovery.current){
+      try{await channel.cancelPreparation(guardedRecovery.current);guardedRecovery.current=null;report('Export cleanup recovered. Select Export animatic again.');}
+      catch{report('Export cleanup remains pending. Retry MP4/MOV export to recover.');}
+      finally{busyRef.current=false;}
+      return;
+    }
+    const abort=new AbortController();exportAbort.current=abort;setExportProgress(0);
+    setGuardedProgressLabel('Choose export destination…');setGuardedCancelling(false);
+    const cancelling=()=>{setGuardedCancelling(true);setGuardedProgressLabel('Cancelling — waiting for cleanup…');};
+    abort.signal.addEventListener('abort',cancelling,{once:true});
+    try{const saved=await guardedDialogExport(current,format,channel,abort.signal,({phase,fraction})=>{
+      const labels={audio:'Preparing audio…',frames:'Submitting video frames…',finalizing:'Finalizing encoded video…',transferring:'Validating artifact transfer…',staging:'Staging destination…',publishing:'Publishing video…',cleanup:'Video published — cleaning up…'};
+      setGuardedProgressLabel(phase==='frames'?labels.frames+' '+Math.round(fraction*100)+'%':labels[phase]);
+      setExportProgress(phase==='frames'?fraction:0);
+    });report(saved?format.toUpperCase()+' video exported.':'Export cancelled');}
+    catch(error){if(error instanceof PublishedCleanupPending||error instanceof ExportCleanupPending){guardedRecovery.current=error.sessionId;report(error.message+' Retry MP4/MOV export to recover.');}else report((error as Error).message);}
+    finally{abort.signal.removeEventListener('abort',cancelling);setGuardedProgressLabel(null);setGuardedCancelling(false);busyRef.current=false;exportAbort.current=null;setExportProgress(null);}
   };
   const jumpPitch = (offset: number) => { if (!project || !panel) return; setPlaying(false); const panels = allPanels(project); const current = panels.findIndex(p => p.panel.id === panel.id); const index = Math.max(0, Math.min(panels.length - 1, current + offset)); select(panels[index].panel.id); setPlayFrame(panels.slice(0, index).reduce((n, p) => n + p.panel.duration, 0)); };
 
@@ -351,7 +525,7 @@ export default function App() {
       {workspace === 'Drawing' && panel && !drawingPreview && <Profiler id="Drawing workspace" onRender={(_id,phase,actualDuration,baseDuration,startTime,commitTime)=>{if(diagnosticsEnabled()&&actualDuration>=16)recordPerformance(`React: Drawing workspace ${phase} render`,actualDuration);if(diagnosticsEnabled()&&commitTime-startTime>=50)recordPerformance('React: Drawing workspace render-to-commit elapsed',commitTime-startTime);}}><DrawingCanvas onion={onion} key={`${panel.id}-${canvasReset}`} panel={panel} project={project} layerId={layer!.id} tool={tool} color={color} size={size} zoom={zoom} onZoom={setZoom} guides={preferences.guides} cameraFrame={cameraFrame} maskOutsideCamera={maskOutsideCamera} cameraTarget={activeCameraTarget} onCameraSelect={(endpoint,frame)=>{setCameraTarget({panelId:panel.id,endpoint,frame});if(scene?.sequentialCamera)setPlayFrame(sceneStart(project,scene)+frame);}} onCameraChange={cameraDrag} onError={report} rotation={viewRotation} options={toolOptions} command={artCommand} onRotation={setViewRotation} onOptions={patch=>setToolOptions(o=>({...o,...patch}))} onSelection={setArtSelection} onColor={setColor} onSize={setSize} onLayers={layers=>edit(()=>{},source=>editPanelLayers(source,panel.id,layers,false))} /></Profiler>}
       {workspace==='Drawing'&&panel&&drawingPreview&&<div className="stage-area drawing-playback-preview"><div className="stage-paper" style={{aspectRatio:`${project.width}/${project.height}`,'--aspect':project.width/project.height} as import('react').CSSProperties}><PlaybackPreview project={project} frame={playFrame}/></div><span className="stage-hint">{playing?'Project playback':'Playback paused'} · Stop returns to drawing</span></div>}
       {workspace === 'Panel' && <><div className="panel-move-toolbar">{transitionButtons}<span>{selectedPanels.length ? `${selectedPanels.length} selected` : 'Select panels using checkboxes, ⌘/Ctrl-click, or Shift-click'}</span><Button onClick={() => { if (!selectedPanels.length && panel) setSelectedPanels([panel.id]); setShowMove(true); }}>Move selected…</Button>{selectedPanels.length > 0 && <Button onClick={() => setSelectedPanels([])}>Clear selection</Button>}</div><PanelBoard transitionId={transitionId} onTransition={selectTransition} project={project} view="panel" activeId={panel!.id} selectedIds={selectedPanels} onSelect={select} onSelection={setSelectedPanels} renderLayers={layerMini} onMove={dropPanels} onMoveScene={reorderScene}/></>}
-      {workspace === 'Timeline' && <><div className="timeline-transition-toolbar">{transitionButtons}<div className="audio-toolbar"><Button title={audioSelection?'Import audio at the playhead into the selected track.':'Import audio at the playhead, creating a separate track for each file.'} disabled={importingAudio||busy} onClick={()=>audioInput.current?.click()}>{importingAudio?'Importing…':'Import audio'}</Button><Button title="Add an empty audio track." disabled={project.audioTracks.length>=32} onClick={addAudioTrack}>+ Audio track</Button><Button title="Clear the selected track so each imported file creates a new track." onClick={()=>setAudioSelection(null)}>New-track imports</Button><Button title="Choose an available animatic video format and review export limits." disabled={exportProgress!==null} onClick={()=>setShowExportFormats(true)}>Export animatic</Button>{ffmpegAvailable && window.desktop?.isolatedExport && <Button title="Developer-only FFmpeg export; requires explicit opt-in and packaged resources." onClick={()=>void exportVideoFfmpeg()}>FFmpeg export (dev)</Button>}{audioEnd(project)>projectFrames(project)&&<span className="audio-tail-note">Audio extends beyond storyboard end</span>}</div></div><TimelineWorkspace seekRevision={timelineSeekRevision} audioSelection={audioSelection} onAudioSelect={selectAudio} onAudioEdit={audioEdit} transitionId={transitionId} onTransition={selectTransition} project={project} activeId={panel!.id} playFrame={playFrame} playing={playing} onTogglePlay={togglePlay} onStop={stopPlayback} onSeek={seek} onResize={resizeDuration}/></>}
+      {workspace === 'Timeline' && <><div className="timeline-transition-toolbar">{transitionButtons}<div className="audio-toolbar"><Button title={audioSelection?'Import audio at the playhead into the selected track.':'Import audio at the playhead, creating a separate track for each file.'} disabled={importingAudio||busy} onClick={()=>audioInput.current?.click()}>{importingAudio?'Importing…':'Import audio'}</Button><Button title="Add an empty audio track." disabled={project.audioTracks.length>=32} onClick={addAudioTrack}>+ Audio track</Button><Button title="Clear the selected track so each imported file creates a new track." onClick={()=>setAudioSelection(null)}>New-track imports</Button><Button title="Choose an available animatic video format and review export limits." disabled={exportProgress!==null} onClick={()=>{setSelectedFormat('webm');setShowExportFormats(true)}}>Export animatic</Button>{ffmpegAvailable && window.desktop?.isolatedExport && <Button title="Developer-only FFmpeg export; requires explicit opt-in and packaged resources." onClick={()=>void exportVideoFfmpeg()}>FFmpeg export (dev)</Button>}{audioEnd(project)>projectFrames(project)&&<span className="audio-tail-note">Audio extends beyond storyboard end</span>}</div></div><TimelineWorkspace seekRevision={timelineSeekRevision} audioSelection={audioSelection} onAudioSelect={selectAudio} onAudioEdit={audioEdit} transitionId={transitionId} onTransition={selectTransition} project={project} activeId={panel!.id} playFrame={playFrame} playing={playing} onTogglePlay={togglePlay} onStop={stopPlayback} onSeek={seek} onResize={resizeDuration}/></>}
       {workspace === 'Pitch' && panel && <div className="pitch-view"><div className="pitch-screen"><PlaybackPreview project={project} frame={playFrame}/></div>{preferences.pitchCaptions&&<div className="pitch-caption">{panel.dialogue || panel.action || 'No dialogue or action notes for this panel.'}</div>}<div className="pitch-controls"><Button title="Previous panel" onClick={() => jumpPitch(-1)}>‹</Button><Button className="primary" onClick={togglePlay}>{playing ? 'Pause' : 'Play'}</Button><Button title="Stop playback" onClick={stopPlayback}>■</Button><Button title="Next panel" onClick={() => jumpPitch(1)}>›</Button><span>{timecode(playFrame, project.fps)} / {timecode(projectFrames(project), project.fps)}</span><Button onClick={() => { if (document.fullscreenElement) void document.exitFullscreen().catch(e=>report(e.message)); else void document.querySelector('.pitch-view')?.requestFullscreen().catch(e=>report('Full screen could not start: '+e.message)); }}>Full screen</Button></div></div>}
       {workspace !== 'Panel' && workspace !== 'Timeline' && <section className="filmstrip"><div className="filmstrip-heading"><span>PANELS <small>Layers stay connected across workspaces</small></span><div><Button onClick={addPanel}>+ Panel</Button><Button onClick={addScene}>+ Scene</Button>{workspace==='Drawing'&&<>{transitionButtons}<Button title="Duplicate selected panel" onClick={duplicateActivePanel}>Duplicate</Button><Button title="Delete selected panel" onClick={()=>void removePanel()}>Delete</Button></>}</div></div>{workspace === 'Drawing' ? <PanelBoard transitionId={transitionId} onTransition={selectTransition} project={project} view="drawing" activeId={panel!.id} selectedIds={[]} onSelect={select} onSelection={() => {}} renderLayers={layerMini} onMove={dropPanels} onMoveScene={reorderScene}/> : <div className="filmstrip-scroll">{allPanels(project).map(({ scene: s, panel: p }) => <article key={p.id} className={`panel-card ${selectedId === p.id ? 'selected' : ''}`}><button className="panel-image-button" onClick={() => select(p.id)} aria-label={`Select ${s.name}, ${p.name}`}><div className="panel-card-meta"><span>{s.name} / {p.name}</span><span>{timecode(p.duration, project.fps)}</span></div><Thumbnail panel={p} project={project}/></button>{layerMini(p)}</article>)}</div>}</section>}
     </main>
@@ -376,8 +550,8 @@ onSequentialStatic={pose=>{try{if(!scene||!panel||!latest.current)return;install
     <footer className="status-bar"><span>{dirty ? '●' : '✓'} {dirty ? 'Unsaved changes' : 'Saved'}{fileName && ` · ${fileName}`}</span><span>{window.desktop ? 'Desktop' : 'Browser preview'} · {BUILD_LABEL} · {history?.past.length || 0} undo steps</span></footer>
     </>}
     {message && <div className="toast" role="status">{message}<Button onClick={() => setMessage('')} title="Dismiss message">×</Button></div>}
-    {showExportFormats&&project&&<Modal title="Export animatic" close={()=>setShowExportFormats(false)}><p>Choose a supported video format. Unavailable formats cannot be exported until their encoders and containers are validated.</p><fieldset aria-label="Video format" className="format-capabilities">{exportFormats.map(f=><label key={f.extension} className="format-option"><input type="radio" name="animatic-format" value={f.extension} checked={f.extension==="webm"} disabled={!f.available} readOnly/><span className="format-option-copy"><span className="format-option-title"><strong>{f.name} (.{f.extension})</strong> — {f.available?"Available":"Not yet available"}</span><small>{f.detail}</small></span></label>)}</fieldset><p>Output: {exportProfile(project).outputWidth} × {exportProfile(project).outputHeight} · {project.fps} fps · {exportProfile(project).frames} frames ({exportProfile(project).seconds.toFixed(1)} seconds). Longest edge is limited to 1920 pixels. WebM recording runs in real time; keep the application visible.</p><p>Browser WebM output size depends on available memory and recording support; there is no guaranteed fixed browser size ceiling. The optional developer-only desktop FFmpeg path limits encoded output to {Math.round(DESKTOP_ENCODED_OUTPUT_MAX_BYTES/1048576)} MB and requires the bundled encoder.</p><div className="dialog-footer"><Button onClick={()=>setShowExportFormats(false)}>Cancel</Button><Button className="primary" onClick={()=>{setShowExportFormats(false);void exportVideo();}}>Export WebM</Button></div></Modal>}
-    {exportProgress!==null&&<Modal title="Exporting animatic" close={()=>exportAbort.current?.abort()}><p>Creating WebM video with audio, camera motion and transitions. Export runs in real time; keep the application visible.</p><p>HD output · up to 1920 pixels on the longest edge · {project?.fps} fps</p><progress aria-label="Animatic export progress" value={exportProgress} max="1"/><p>{Math.round(exportProgress*100)}%</p><div className="dialog-footer"><Button onClick={()=>exportAbort.current?.abort()}>Cancel export</Button></div></Modal>}
+    {showExportFormats&&project&&<Modal title="Export animatic" close={()=>setShowExportFormats(false)}><p>Choose a supported video format. Availability depends on the encoding runtime and project export limits.</p><fieldset aria-label="Video format" className="format-capabilities">{exportFormats.map(f=><label key={f.extension} className="format-option"><input type="radio" name="animatic-format" value={f.extension} checked={selectedFormat===f.extension} disabled={!exportFormatStatus(f.extension,capabilities,project,guardedRoute).available} onChange={()=>setSelectedFormat(f.extension)}/><span className="format-option-copy"><span className="format-option-title"><strong>{f.name} (.{f.extension})</strong> — {exportFormatStatus(f.extension,capabilities,project,guardedRoute).label}</span><small>{f.extension!=='webm'&&capabilities[f.extension]?'H.264 video; AAC stereo audio when present':f.detail}</small></span></label>)}</fieldset><p>Output: {(selectedFormat==='webm'?exportProfile(project):extendedExportProfile(project,guardedRoute)).outputWidth} × {(selectedFormat==='webm'?exportProfile(project):extendedExportProfile(project,guardedRoute)).outputHeight} · {project.fps} fps · {exportProfile(project).frames} frames ({exportProfile(project).seconds.toFixed(1)} seconds). Longest edge is limited to 1920 pixels. {selectedFormat==='webm'?'WebM recording runs in real time; keep the application visible.':'H.264/AAC export.'}</p><p>MP4/MOV project limits: {(guardedRoute?GUARDED_EXPORT_MAX_SECONDS:EXTENDED_EXPORT_MAX_SECONDS)/60} minutes and {(guardedRoute?GUARDED_EXPORT_MAX_FRAMES:EXTENDED_EXPORT_MAX_FRAMES).toLocaleString('en-US')} frames. {extendedExportProfile(project,guardedRoute).reason&&`Current project: ${extendedExportProfile(project,guardedRoute).reason}.`}</p><p>{selectedFormat==='webm'?'Browser WebM output size depends on available memory and recording support; there is no guaranteed fixed browser size ceiling.':''} {selectedFormat!=='webm'&&guardedRoute?`Guarded encoded output limit: ${GUARDED_ENCODED_OUTPUT_MAX_BYTES/1024**3} GiB.`:`Desktop encoded output limit: ${Math.round(DESKTOP_ENCODED_OUTPUT_MAX_BYTES/1048576)} MB (legacy desktop FFmpeg exports only).`}</p><div className="dialog-footer"><Button onClick={()=>setShowExportFormats(false)}>Cancel</Button><Button className="primary" disabled={!exportFormatStatus(selectedFormat,capabilities,project,guardedRoute).available} onClick={()=>{setShowExportFormats(false);const route=unifiedExportRoute(selectedFormat,capabilities,project,guardedRoute,!!window.desktop?.guardedExport);if(route==='webm')void exportVideo();else if(route==='guarded'&&selectedFormat!=='webm')void exportGuarded(selectedFormat);else if(route==='legacy')void exportVideoFfmpeg(selectedFormat);}}>Export {selectedFormat==='webm'?'WebM':selectedFormat.toUpperCase()}</Button></div></Modal>}
+    {exportProgress!==null&&<Modal title="Exporting animatic" close={()=>exportAbort.current?.abort()}><p>Creating {activeExportFormat==='webm'?'WebM':activeExportFormat.toUpperCase()} video with audio, camera motion and transitions. {activeExportFormat==='webm'?'Export runs in real time; keep the application visible.':'Encoding and saving through the desktop exporter.'}</p><p>HD output · up to 1920 pixels on the longest edge · {project?.fps} fps</p>{guardedProgressLabel!==null?<><progress aria-label="Guarded export phase progress" value={guardedProgressLabel.startsWith('Submitting video frames')?exportProgress:undefined} max="1"/><p>{guardedProgressLabel}</p></>:<><progress aria-label="Animatic export progress" value={exportProgress} max="1"/><p>{Math.round(exportProgress*100)}%</p></>}<div className="dialog-footer"><Button disabled={guardedCancelling} onClick={()=>exportAbort.current?.abort()}>{guardedCancelling?'Cancelling…':'Cancel export'}</Button></div></Modal>}
     {showNew && <Modal title="Create a storyboard" close={() => setShowNew(false)}><form onSubmit={e => { e.preventDefault(); void create(); }}><p className="dialog-intro">Set the stage for your story. Each workspace will use these project settings.</p><label className="field"><span>Project title</span><input autoFocus value={newTitle} maxLength={200} onChange={e => setNewTitle(e.target.value)}/></label><label className="field"><span>Subtitle · optional</span><input value={newSubtitle} maxLength={500} onChange={e => setNewSubtitle(e.target.value)}/></label><label className="field"><span>Resolution preset</span><select aria-label="Resolution preset" value={['1920x1080','1080x1920','2048x858','3840x2160'].includes(`${newWidth}x${newHeight}`) ? `${newWidth}x${newHeight}` : 'custom'} onChange={e => { const [w, h] = e.target.value.split('x').map(Number); if (w && h) { setNewWidth(w); setNewHeight(h); } }}><option value="1920x1080">HD · 1920 × 1080 · 16:9</option><option value="1080x1920">Vertical · 1080 × 1920 · 9:16</option><option value="2048x858">Cinema · 2048 × 858</option><option value="3840x2160">4K · 3840 × 2160 · 16:9</option><option value="custom">Custom dimensions</option></select></label><div className="form-row"><Numeric label="Width" value={newWidth} min={64} max={8192} onChange={setNewWidth}/><Numeric label="Height" value={newHeight} min={64} max={8192} onChange={setNewHeight}/><label className="field"><span>Frame rate</span><select aria-label="Frame rate" value={newFps} onChange={e => setNewFps(Number(e.target.value))}>{[...new Set([12,24,25,30,48,50,60,newFps])].sort((a,b)=>a-b).map(n => <option key={n} value={n}>{n} fps</option>)}</select></label></div><div className="dialog-footer"><Button onClick={() => setShowNew(false)}>Cancel</Button><button className="primary" type="submit">Create project →</button></div></form></Modal>}
     {showPerformance&&<Suspense fallback={null}><PerformanceDiagnostics close={()=>setShowPerformance(false)}/></Suspense>}
     {showPdf&&project&&<Suspense fallback={<div role="status">Loading PDF export…</div>}><PdfExportDialog project={project} currentPanelId={panel!.id} selectedPanelIds={selectedPanels} close={()=>setShowPdf(false)} onMessage={report}/></Suspense>}

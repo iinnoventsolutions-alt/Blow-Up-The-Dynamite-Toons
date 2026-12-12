@@ -3,9 +3,19 @@ type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 declare global {
   interface Window {
     desktop?: {
+      guardedExport?: {
+        onProgress(callback:(update:unknown)=>void):()=>void;
+        onRoute(callback:(enabled:boolean)=>void):()=>void;
+        prepare(text:string,request:{projectId:string;width:number;height:number;fps:number;outputName:string;format:'mp4'|'mov'}):Promise<{id:string}|null>;
+        start(id:string):Promise<unknown>;
+        cancelPreparation(id:string):Promise<void>;
+        onRequest(callback:(request:unknown)=>void):()=>void;
+        reply(message:{id:string;revision:string;token:string;kind:string;ok:boolean;data?:unknown}):void;
+      };
       isolatedExport?: {
         onAvailability(callback:(enabled:boolean)=>void):()=>void;
-        start(request:{projectId:string;width:number;height:number;fps:number;outputName:string}):Promise<{id:string}>;
+        onCapabilities(callback:(capabilities:{webm:boolean;mp4:boolean;mov:boolean})=>void):()=>void;
+        start(request:{projectId:string;width:number;height:number;fps:number;outputName:string;format?:'webm'|'mp4'|'mov'}):Promise<{id:string}>;
         progress(id:string):Promise<unknown>;
         cancel(id:string):Promise<unknown>;
         onRequest(callback:(request:import('./isolated-electron-renderer').IsolatedBrowserRequest)=>void):()=>void;
@@ -26,6 +36,7 @@ declare global {
       setDirty(dirty: boolean): void;
       closeAfterSave(): void;
       cancelClose(): void;
+      setMenuState?(state: {project:boolean;busy:boolean;modal:boolean;playing:boolean;canUndo:boolean;canRedo:boolean;hasRecent:boolean}): void;
       rendererReady(): void;
       onAction(callback: (action: string) => void): () => void;
     }

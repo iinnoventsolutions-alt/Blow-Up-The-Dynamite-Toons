@@ -1,0 +1,38 @@
+'use strict';
+// Pure menu contract. No Electron or renderer dependencies.
+const commands = Object.freeze([
+ 'new-scene','new-panel','duplicate-panel','delete-panel','rename-scene','rename-panel','panel-duration','add-transition','edit-transition','remove-transition','new-vector-layer','new-bitmap-layer','rename-layer','delete-layer','layer-up','layer-opacity','layer-lock','layer-visibility','flatten-layer','camera-in','camera-out','camera-add-key','camera-delete-key','camera-reset-key','camera-reset-panel','camera-reset-scene','tool-select','tool-select-color','tool-brush','tool-pencil','tool-contour','tool-pencil-editor','tool-eraser','tool-bucket','tool-shape','tool-text','tool-picker','tool-hand','tool-zoom','tool-rotate-view','tool-camera','camera-select-tool',
+ 'new','open','save','save-as','undo','redo','preferences','export-pdf',
+ 'export-animatic','close-project','clear-recent','import-image','import-audio',
+ 'workspace-drawing','workspace-panel','workspace-timeline','workspace-pitch',
+ 'help','keyboard-shortcuts', ...['backward','forward'].flatMap(d=>Array.from({length:6},(_,n)=>`onion-${d}-${n}`)), 'export-png','export-camera-png','export-overlay-png','zoom-in','zoom-out','fit-canvas','safe-area','onion-toggle','play','pause','stop','first-panel','previous-panel','next-panel','last-panel'
+]);
+const known = new Set(commands);
+const globalCommands = new Set(['new','open','preferences','clear-recent','help','keyboard-shortcuts']);
+function normalizeState(value) {
+ const state = Object.create(null);
+ for (const key of ['project','busy','modal','playing','canUndo','canRedo','hasRecent','hasPanel','hasLayer','canDeletePanel','canAddTransition','hasTransition','canDeleteLayer','canMoveLayer','canFlattenLayer','canAddCameraKey','canDeleteCameraKey','canResetCameraKey'])
+   state[key] = value != null && Object.hasOwn(value,key) && value[key] === true;
+ return Object.freeze(state);
+}
+function commandEnabled(command, input) {
+ if (!known.has(command)) return false;
+ const s = normalizeState(input);
+ if (s.busy || s.modal) return false;
+ if (command === 'clear-recent') return s.hasRecent;
+ if (globalCommands.has(command)) return true;
+ if (!s.project) return false;
+ const requirements = {
+  'duplicate-panel':'hasPanel','rename-panel':'hasPanel','panel-duration':'hasPanel','rename-scene':'hasPanel','delete-panel':'canDeletePanel',
+  'add-transition':'canAddTransition','edit-transition':'hasTransition','remove-transition':'hasTransition',
+  'new-vector-layer':'hasPanel','new-bitmap-layer':'hasPanel','rename-layer':'hasLayer','layer-opacity':'hasLayer','layer-lock':'hasLayer','layer-visibility':'hasLayer','delete-layer':'canDeleteLayer','layer-up':'canMoveLayer','flatten-layer':'canFlattenLayer',
+  'camera-in':'hasPanel','camera-out':'hasPanel','camera-add-key':'canAddCameraKey','camera-delete-key':'canDeleteCameraKey','camera-reset-key':'canResetCameraKey','camera-reset-panel':'hasPanel','camera-reset-scene':'hasPanel'
+ };
+ if (Object.hasOwn(requirements,command)&&!s[requirements[command]]) return false;
+ if (command === 'undo') return s.canUndo && !s.playing;
+ if (command === 'redo') return s.canRedo && !s.playing;
+ if (command === 'pause' || command === 'stop') return s.playing;
+ if (command === 'play') return !s.playing;
+ return !s.playing;
+}
+module.exports = Object.freeze({commands, normalizeState, commandEnabled});
