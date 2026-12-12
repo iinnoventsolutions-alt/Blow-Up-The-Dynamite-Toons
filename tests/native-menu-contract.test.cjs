@@ -54,3 +54,18 @@ test('audio selection, track capacity and paused stop eligibility',()=>{
  assert.equal(commandEnabled('pause',{project:true,playing:true}),true);
  assert.equal(commandEnabled('play',{project:true,playing:true}),false);
 });
+
+// Static wiring checks supplement the pure eligibility tests; native acceptance is still required.
+test('native menu and renderer preserve guarded routing and recent project handoff',()=>{
+ const fs=require('node:fs'),path=require('node:path');
+ const main=fs.readFileSync(path.join(__dirname,'../desktop/main.cjs'),'utf8');
+ const renderer=fs.readFileSync(path.join(__dirname,'../src/App.tsx'),'utf8');
+ assert.match(main,/!commandEnabled\(name,menuState\)/);
+ assert.match(main,/recentFiles\.some\(f=>f\.id===name\.slice\(12\)\)/);
+ assert.match(main,/recentTemplate\.submenu = recentFiles\.map/);
+ assert.match(main,/nativeMenu = Menu\.buildFromTemplate\(menus\)/);
+ assert.match(renderer,/if \(id\) void open\(id\)/);
+ assert.match(renderer,/action !== 'save-and-close'/);
+ assert.match(renderer,/Object\.hasOwn\(workspaceTargets,action\)/);
+ for(const label of ['File','Edit','View','Play','Storyboard','Layer','Camera','Sound','Tools','Window','Help'])assert.ok(new RegExp('label:\\s*[\\\'"\\\"]'+label+'[\\\'"\\\"]').test(main),label);
+});
