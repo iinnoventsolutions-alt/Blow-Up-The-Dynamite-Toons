@@ -162,6 +162,7 @@ export default function App() {
       hasTransition:!!transition,canDeleteLayer:!!layer&&!layer.locked&&!!panel&&panel.layers.length>1,
       canMoveLayer:!!layer&&!!panel&&panel.layers.at(-1)?.id!==layer.id,
       canFlattenLayer:!!layer&&!layer.locked&&layer.kind!=='bitmap',
+      canAnimateCamera:!!scene?.sequentialCamera&&!!panel&&panel.duration>=2&&cameraState?.mode!=='animated',
       canAddCameraKey:!!panel&&cameraState?.mode==='animated'&&currentLocal>0&&currentLocal<panel.duration-1&&!keys.some(k=>k.frame===currentLocal),
       canDeleteCameraKey,canResetCameraKey,
       canAddAudioTrack:!!project&&project.audioTracks.length<32,
@@ -362,6 +363,9 @@ export default function App() {
         seek(sceneStart(project,scene)+frame);
         if(!scene.sequentialCamera||edge==='out'||first)setCameraTarget({panelId:panel.id,endpoint:edge,frame});
       }
+      if(action==='camera-animate'&&scene.sequentialCamera&&panel.duration>=2&&state?.mode!=='animated'){
+        try{installEdit(enableSequentialPanelAnimation(latest.current!,scene.id,panel.id));}catch(e){report((e as Error).message);}
+      }
       if(action==='camera-add-key'&&state?.mode==='animated'){
         const frame=Math.floor(cameraFrame-start);
         if(frame>0&&frame<panel.duration-1&&!keys.some(k=>k.frame===frame))try{installEdit(setSequentialIntermediateKey(latest.current!,scene.id,panel.id,frame));setPlayFrame(playFrame);}catch(e){report((e as Error).message);}
@@ -387,7 +391,7 @@ export default function App() {
     const onionCount = /^onion-(backward|forward)-([0-5])$/.exec(action);
     if (onionCount) setOnion(o=>({...o,[onionCount[1]]:Number(onionCount[2])}));
  };
-  useEffect(() => { const unsubscribe = window.desktop?.onAction(action => actions.current(action)); window.desktop?.rendererReady(); return unsubscribe; }, []);
+  useEffect(() => { const unsubscribe = window.desktop?.onAction(action => actions.current(action)); const audio=()=>actions.current('import-audio'); const image=()=>actions.current('import-image'); window.addEventListener('native-menu-import-audio',audio); window.addEventListener('native-menu-import-image',image); window.desktop?.rendererReady(); return ()=>{unsubscribe?.();window.removeEventListener('native-menu-import-audio',audio);window.removeEventListener('native-menu-import-image',image);}; }, []);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLElement && (e.target.matches('input, textarea, select') || e.target.isContentEditable)) { if (!window.desktop && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); (e.target as HTMLElement).blur(); actions.current(e.shiftKey ? 'save-as' : 'save'); } return; }
