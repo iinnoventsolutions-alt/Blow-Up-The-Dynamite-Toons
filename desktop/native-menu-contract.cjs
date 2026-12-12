@@ -4,10 +4,10 @@ const commands = Object.freeze([
  'new','open','save','save-as','undo','redo','preferences','export-pdf',
  'export-animatic','close-project','clear-recent','import-image','import-audio',
  'workspace-drawing','workspace-panel','workspace-timeline','workspace-pitch',
- 'help','export-png','export-camera-png','export-overlay-png','zoom-in','zoom-out','fit-canvas','safe-area','onion-toggle','play','pause','stop','first-panel','previous-panel','next-panel','last-panel'
+ 'help','keyboard-shortcuts', ...['backward','forward'].flatMap(d=>Array.from({length:6},(_,n)=>`onion-${d}-${n}`)), 'export-png','export-camera-png','export-overlay-png','zoom-in','zoom-out','fit-canvas','safe-area','onion-toggle','play','pause','stop','first-panel','previous-panel','next-panel','last-panel'
 ]);
 const known = new Set(commands);
-const globalCommands = new Set(['new','open','preferences','clear-recent','help']);
+const globalCommands = new Set(['new','open','preferences','clear-recent','help','keyboard-shortcuts']);
 function normalizeState(value) {
  const state = Object.create(null);
  for (const key of ['project','busy','modal','playing','canUndo','canRedo','hasRecent'])
