@@ -334,11 +334,11 @@ export default function App() {
         const field=action==='rename-layer'
           ? Array.from(document.querySelectorAll<HTMLInputElement>('.layer-row.active input')).find(input=>!!selectedLayerId)
           : label ? document.querySelector<HTMLInputElement>('input[aria-label="'+label+'"]')
-          : document.querySelector<HTMLInputElement>('.inspector-scroll input:not([aria-label="Scene name"]):not([aria-label="Panel name"])');
+          : document.querySelector<HTMLInputElement>('.inspector-scroll input[aria-label="Duration in seconds"], .inspector-scroll input[aria-label="Duration in frames"]');
         field?.focus(); if(field?.type==='text')field.select();
       });
     }
-    if (action==='edit-transition' && transition) setAudioSelection(null);
+    if (action==='edit-transition' && transition) { selectTransition(transition.id); requestAnimationFrame(()=>document.querySelector<HTMLElement>('.inspector-scroll select, .inspector-scroll input')?.focus()); }
     if (layer && panel) {
       if(action==='layer-lock') editLayer(l=>{l.locked=!l.locked;});
       if(action==='layer-visibility') editLayer(l=>{l.visible=!l.visible;});
