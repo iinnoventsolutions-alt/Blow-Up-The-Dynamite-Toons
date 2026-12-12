@@ -69,3 +69,22 @@ test('native menu and renderer preserve guarded routing and recent project hando
  assert.match(renderer,/Object\.hasOwn\(workspaceTargets,action\)/);
  for(const label of ['File','Edit','View','Play','Storyboard','Layer','Camera','Sound','Tools','Window','Help'])assert.ok(new RegExp('label:\\s*[\\\'"\\\"]'+label+'[\\\'"\\\"]').test(main),label);
 });
+
+test('camera animation activation requires eligible panel and idle state',()=>{
+ const state={project:true,hasPanel:true,canAnimateCamera:true};
+ assert.equal(commandEnabled('camera-animate',state),true);
+ for(const patch of [{project:false},{canAnimateCamera:false},{playing:true},{busy:true},{modal:true}])
+  assert.equal(commandEnabled('camera-animate',{...state,...patch}),false);
+});
+test('native import uses fixed user-activated events and existing renderer guards',()=>{
+ const fs=require('node:fs'),path=require('node:path');
+ const main=fs.readFileSync(path.join(__dirname,'../desktop/main.cjs'),'utf8');
+ const renderer=fs.readFileSync(path.join(__dirname,'../src/App.tsx'),'utf8');
+ assert.match(main,/executeJavaScript\(script,true\)/);
+ for(const kind of ['audio','image']){
+  assert.ok(main.includes("new Event('native-menu-import-"+kind+"')"));
+  assert.ok(renderer.includes("window.addEventListener('native-menu-import-"+kind+"'"));
+  assert.ok(renderer.includes("window.removeEventListener('native-menu-import-"+kind+"'"));
+ }
+ assert.match(renderer,/enableSequentialPanelAnimation\(latest.current!,scene.id,panel.id\)/);
+});
