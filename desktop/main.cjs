@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, MenuItem, shell } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -121,7 +121,7 @@ app.whenReady().then(async () => {
   fileMenu.splice(fileMenu.indexOf(pdfItem),1,
     {label:'Import',submenu:[commandItem('Image as Layer…','import-image'),commandItem('Audio…','import-audio')]},
     {label:'Export',submenu:[commandItem('Animatic…','export-animatic'),pdfItem,commandItem('Current Panel PNG…','export-png'),commandItem('Camera View PNG…','export-camera-png'),commandItem('Camera Overlay PNG…','export-overlay-png')]});
-  fileMenu.splice(2,0,commandItem('Clear Recent Projects…','clear-recent'));
+  fileMenu.splice(2,0,{label:'Open Recent',id:'open-recent-menu',submenu:[]});
   const closeItem = fileMenu.find(i=>i.label==='Close');
   closeItem.label='Close Project'; closeItem.accelerator='CmdOrCtrl+W';
   if(process.platform==='darwin'){
@@ -144,7 +144,21 @@ app.whenReady().then(async () => {
     if (item.id && contextualCommands.includes(item.id)) item.enabled = false;
   }
   const nativeMenu = Menu.buildFromTemplate(menus);
+  let recentSignature = null;
   function refreshMenuState() {
+    const recentMenu = nativeMenu.getMenuItemById('open-recent-menu');
+    const signature = JSON.stringify(recentFiles.map(({id,name})=>[id,name]));
+    if (recentMenu && signature !== recentSignature) {
+      recentSignature = signature;
+      const submenu = new Menu();
+      for (const {id,name} of recentFiles) submenu.append(new MenuItem({label:name.replace(/&/g,'&&'),click:()=>{if(commandEnabled('open',menuState)&&recentFiles.some(f=>f.id===id))action('open-recent:'+id)();}}));
+      if (!recentFiles.length) submenu.append(new MenuItem({label:'No Recent Projects',enabled:false}));
+      submenu.append(new MenuItem({type:'separator'}));
+      submenu.append(new MenuItem({label:'Clear Recent Projects…',id:'clear-recent',click:action('clear-recent')}));
+      recentMenu.submenu = submenu;
+      Menu.setApplicationMenu(nativeMenu);
+    }
+    if (recentMenu) recentMenu.enabled = commandEnabled('open',menuState);
     for (const id of contextualCommands) {
       const item = nativeMenu.getMenuItemById(id);
       if (item) item.enabled = commandEnabled(id, menuState);
