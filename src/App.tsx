@@ -283,6 +283,28 @@ export default function App() {
     if (action === 'remove-transition' && transition) deleteTransition();
     if (action === 'new-vector-layer') addLayer(panel?.id,'vector');
     if (action === 'new-bitmap-layer') addLayer(panel?.id,'bitmap');
+    if (['rename-scene','rename-panel','panel-duration','rename-layer','layer-opacity'].includes(action)) {
+      setAudioSelection(null); setTransitionId('');
+      const layerField = action==='rename-layer'||action==='layer-opacity';
+      setInspectorTab(layerField?'Layers':'Panel');
+      const selectedLayerId=layer?.id;
+      requestAnimationFrame(()=>{
+        const label=action==='rename-scene'?'Scene name':action==='rename-panel'?'Panel name':action==='layer-opacity'?'Layer opacity':'';
+        const field=action==='rename-layer'
+          ? Array.from(document.querySelectorAll<HTMLInputElement>('.layer-row.active input')).find(input=>!!selectedLayerId)
+          : label ? document.querySelector<HTMLInputElement>('input[aria-label="'+label+'"]')
+          : document.querySelector<HTMLInputElement>('.inspector-scroll input:not([aria-label="Scene name"]):not([aria-label="Panel name"])');
+        field?.focus(); if(field?.type==='text')field.select();
+      });
+    }
+    if (action==='edit-transition' && transition) setAudioSelection(null);
+    if (layer && panel) {
+      if(action==='layer-lock') editLayer(l=>{l.locked=!l.locked;});
+      if(action==='layer-visibility') editLayer(l=>{l.visible=!l.visible;});
+      if(action==='layer-up' && panel.layers.at(-1)?.id!==layer.id) editPanel(p=>{const n=p.layers.findIndex(l=>l.id===layer.id);if(n>=0&&n<p.layers.length-1)[p.layers[n],p.layers[n+1]]=[p.layers[n+1],p.layers[n]];});
+      if(action==='delete-layer' && !layer.locked && panel.layers.length>1) void (async()=>{if(await ask(`Delete layer “${layer.name}”? You can undo this.`))editPanel(p=>{if(p.layers.length>1&&p.layers.some(l=>l.id===layer.id&&!l.locked))p.layers=p.layers.filter(l=>l.id!==layer.id);},panel.id);})();
+      if(action==='flatten-layer' && !layer.locked && layer.kind!=='bitmap') void (async()=>{try{const bitmap=await flattenLayer(layer,project);if(latest.current?.id!==project.id)return;editPanel(p=>{const n=p.layers.findIndex(l=>l.id===layer.id);if(n>=0&&!p.layers[n].locked)p.layers[n]=bitmap;},panel.id);}catch(e){report((e as Error).message);}})();
+    }
     const menuTool = action.startsWith('tool-') ? action.slice(5) : '';
     if (['select','select-color','brush','pencil','contour','pencil-editor','eraser','bucket','shape','text','picker','hand','zoom','rotate-view','camera'].includes(menuTool)) {
       const t = menuTool as Tool;
