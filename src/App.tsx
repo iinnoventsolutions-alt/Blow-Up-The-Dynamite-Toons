@@ -163,7 +163,11 @@ export default function App() {
       canMoveLayer:!!layer&&!!panel&&panel.layers.at(-1)?.id!==layer.id,
       canFlattenLayer:!!layer&&!layer.locked&&layer.kind!=='bitmap',
       canAddCameraKey:!!panel&&cameraState?.mode==='animated'&&currentLocal>0&&currentLocal<panel.duration-1&&!keys.some(k=>k.frame===currentLocal),
-      canDeleteCameraKey,canResetCameraKey
+      canDeleteCameraKey,canResetCameraKey,
+      canAddAudioTrack:!!project&&project.audioTracks.length<32,
+      hasAudioTrack:!!project?.audioTracks.some(t=>t.id===audioSelection?.trackId),
+      hasAudioClip:!!project?.audioTracks.some(t=>t.id===audioSelection?.trackId&&t.clips.some(c=>c.id===audioSelection?.clipId)),
+      canStop:playing||playFrame>0
       };
       const signature = JSON.stringify(state);
       if (signature !== previous) { previous = signature; window.desktop?.setMenuState?.(state); }
@@ -173,7 +177,7 @@ export default function App() {
     const observer = new MutationObserver(publish);
     observer.observe(document.body, {subtree:true,childList:true,attributes:true,attributeFilter:['open']});
     return () => observer.disconnect();
-  }, [project, busy, importingAudio, exportProgress, showNew, showPreferences, showHelp, showPdf, showExportFormats, showMove, confirm, playing, history, recent, panel, scene, layer, transition, cameraFrame, cameraEditFrame, activeCameraTarget]);
+  }, [project, busy, importingAudio, exportProgress, showNew, showPreferences, showHelp, showPdf, showExportFormats, showMove, confirm, playing, history, recent, panel, scene, layer, transition, cameraFrame, cameraEditFrame, activeCameraTarget, audioSelection, playFrame]);
   useEffect(() => { const timer = setTimeout(() => setMessage(''), 7000); return () => clearTimeout(timer); }, [message]);
   useEffect(() => {
     const prevent = (event: BeforeUnloadEvent) => { if (latest.current && serializeProject(latest.current) !== savedRef.current) { event.preventDefault(); event.returnValue = ''; } };
@@ -291,7 +295,26 @@ export default function App() {
     if (action === 'onion-toggle') setOnion(o=>({...o,enabled:!o.enabled}));
     if (action === 'import-audio') audioInput.current?.click();
     if (action === 'import-image') imageInput.current?.click();
+    if(action==='play'&&!playing){togglePlay();return;}
+    if(action==='pause'&&playing){togglePlay();return;}
+    if(action==='stop'){stopPlayback();return;}
     if (playing) return;
+    if(['first-panel','previous-panel','next-panel','last-panel'].includes(action)){
+      const ps=allPanels(project), index=ps.findIndex(p=>p.panel.id===panel?.id);
+      const targetIndex=action==='first-panel'?0:action==='last-panel'?ps.length-1:action==='previous-panel'?Math.max(0,index-1):Math.min(ps.length-1,index+1);
+      seek(ps.slice(0,targetIndex).reduce((n,p)=>n+p.panel.duration,0));return;
+    }
+    if(action==='new-audio-track'&&project.audioTracks.length<32)addAudioTrack();
+    if(action==='new-track-imports')setAudioSelection(null);
+    if(action==='delete-audio-track')void deleteAudioTrack();
+    const menuTrack=project.audioTracks.find(t=>t.id===audioSelection?.trackId);
+    const menuClip=menuTrack?.clips.find(c=>c.id===audioSelection?.clipId);
+    if(menuTrack&&action==='mute-audio-track')audioEdit(p=>{const t=p.audioTracks.find(t=>t.id===menuTrack.id);if(t)t.mute=!t.mute;});
+    if(menuTrack&&menuClip&&action==='delete-audio-clip'){
+      audioEdit(p=>{const t=p.audioTracks.find(t=>t.id===menuTrack.id);if(t)t.clips=t.clips.filter(c=>c.id!==menuClip.id);pruneAudioAssets(p);});
+      selectAudio({trackId:menuTrack.id});
+    }
+    if(menuTrack&&action==='audio-volume')requestAnimationFrame(()=>document.querySelector<HTMLInputElement>(menuClip?'input[aria-label="Audio clip volume"]':'input[aria-label="Audio track volume"]')?.focus());
     if (action === 'new-scene') addScene();
     if (action === 'new-panel') addPanel();
     if (action === 'duplicate-panel') duplicateActivePanel();
