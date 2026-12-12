@@ -305,6 +305,39 @@ export default function App() {
       if(action==='delete-layer' && !layer.locked && panel.layers.length>1) void (async()=>{if(await ask(`Delete layer “${layer.name}”? You can undo this.`))editPanel(p=>{if(p.layers.length>1&&p.layers.some(l=>l.id===layer.id&&!l.locked))p.layers=p.layers.filter(l=>l.id!==layer.id);},panel.id);})();
       if(action==='flatten-layer' && !layer.locked && layer.kind!=='bitmap') void (async()=>{try{const bitmap=await flattenLayer(layer,project);if(latest.current?.id!==project.id)return;editPanel(p=>{const n=p.layers.findIndex(l=>l.id===layer.id);if(n>=0&&!p.layers[n].locked)p.layers[n]=bitmap;},panel.id);}catch(e){report((e as Error).message);}})();
     }
+    if (action.startsWith('camera-') && scene && panel) {
+      setAudioSelection(null);setTransitionId('');setWorkspace('Drawing');setTool('camera');setInspectorTab('Camera');setDrawingPreview(false);
+      const start=localPanelStart(scene,panel), end=start+panel.duration-1;
+      const state=scene.sequentialCamera?.panels[panel.id];
+      const keys=state?.mode==='animated'?state.keys:[];
+      const endpoint=activeCameraTarget?.endpoint??null;
+      const local=cameraEditFrame-start;
+      const intermediate=endpoint==='intermediate'&&keys.some(k=>k.frame===local&&local>0&&local<panel.duration-1);
+      const first=scene.panels[0]?.id===panel.id;
+      const canDelete=scene.sequentialCamera?intermediate||(endpoint==='out'&&keys.some(k=>k.frame===panel.duration-1)):scene.camera.some(k=>k.frame===cameraEditFrame);
+      const canReset=scene.sequentialCamera?(endpoint==='in'&&first)||(endpoint==='out'&&state?.mode==='animated')||intermediate||state?.mode==='static'||state?.mode==='break':canDelete;
+      if(action==='camera-in'||action==='camera-out'){
+        const edge=action==='camera-in'?'in':'out', frame=edge==='in'?start:end;
+        seek(sceneStart(project,scene)+frame);
+        if(!scene.sequentialCamera||edge==='out'||first)setCameraTarget({panelId:panel.id,endpoint:edge,frame});
+      }
+      if(action==='camera-add-key'&&state?.mode==='animated'){
+        const frame=Math.floor(cameraFrame-start);
+        if(frame>0&&frame<panel.duration-1&&!keys.some(k=>k.frame===frame))try{installEdit(setSequentialIntermediateKey(latest.current!,scene.id,panel.id,frame));setPlayFrame(playFrame);}catch(e){report((e as Error).message);}
+      }
+      if(action==='camera-delete-key'&&canDelete)void(async()=>{try{
+        if(scene.sequentialCamera&&endpoint==='out'&&!(await ask('Delete this explicit OUT key? Downstream panels may inherit a different final pose. You can undo this.')))return;
+        if(latest.current?.id!==project.id)return;
+        installEdit(deleteCameraKeyframe(latest.current,scene.id,panel.id,endpoint,cameraEditFrame));setCameraTarget(null);
+      }catch(e){report((e as Error).message);}})();
+      if(action==='camera-reset-key'||action==='camera-reset-panel'||action==='camera-reset-scene')void(async()=>{try{
+        const scope=action==='camera-reset-key'?'key':action==='camera-reset-panel'?'panel':'scene';
+        if(scope==='key'&&!canReset)return;
+        if(scope==='scene'&&!(await ask('Reset the entire scene camera to the default framing? All scene camera animations will be cleared. You can undo this.')))return;
+        if(latest.current?.id!==project.id)return;
+        installEdit(resetCameraScope(latest.current,scene.id,panel.id,scope,endpoint,cameraEditFrame));setCameraTarget(null);
+      }catch(e){report((e as Error).message);}})();
+    }
     const menuTool = action.startsWith('tool-') ? action.slice(5) : '';
     if (['select','select-color','brush','pencil','contour','pencil-editor','eraser','bucket','shape','text','picker','hand','zoom','rotate-view','camera'].includes(menuTool)) {
       const t = menuTool as Tool;
