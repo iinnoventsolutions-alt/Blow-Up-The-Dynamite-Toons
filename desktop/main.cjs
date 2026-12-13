@@ -16,6 +16,8 @@ const { createGuardedWindowExport } = require('./guarded-window-export.cjs');
 const { createGuardedPreparation } = require('./guarded-export-preparation.cjs');
 const { registerGuardedPreparationIpc } = require('./guarded-preparation-ipc.cjs');
 const metadata = require('../src/build-info.json');
+const { createSplashSession } = require('./splash-session.cjs');
+const splashSession = createSplashSession();
 const previousDataDirectory = app.getPath('userData');
 // Preserve packaged recovery/preferences across the display-name correction.
 const stableDataDirectory = path.basename(previousDataDirectory) === metadata.name
@@ -48,6 +50,7 @@ app.whenReady().then(async () => {
   // Keep the legacy WebM harness independent; never register experimental MP4/MOV as a packaged fallback.
   const legacyFormatPolicy=app.isPackaged?await createExportFormatPolicy({resourcesPath:process.resourcesPath}):formatPolicy;
   try { const list = JSON.parse(await fs.readFile(dataPath('recent.json'), 'utf8')); if (Array.isArray(list)) recentFiles = list.filter(f => typeof f.id === 'string' && typeof f.path === 'string' && typeof f.name === 'string').slice(0, 12); } catch {}
+  handle('app:claim-startup-splash', () => splashSession.claim());
   handle('project:recent', () => recentFiles.map(({ id, name }) => ({ id, name })));
   // Only clear the recent-file index; never unlink user project files or recovery.
   handle('project:clear-recent', () => queued(async () => {

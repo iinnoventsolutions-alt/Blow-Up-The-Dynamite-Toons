@@ -61,6 +61,7 @@ contextBridge.exposeInMainWorld('desktop', {
   closeAfterSave: () => ipcRenderer.send('project:close-after-save'),
   cancelClose: () => ipcRenderer.send('project:cancel-close'),
   setMenuState: state => ipcRenderer.send('app:menu-state', state),
+  claimStartupSplash: () => ipcRenderer.invoke('app:claim-startup-splash'),
   rendererReady: () => ipcRenderer.send('app:renderer-ready'),
   onAction: (callback) => { const handler = (_, action) => callback(action); ipcRenderer.on('app:action', handler); return () => ipcRenderer.removeListener('app:action', handler); }
 });

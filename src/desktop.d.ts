@@ -37,6 +37,7 @@ declare global {
       closeAfterSave(): void;
       cancelClose(): void;
       setMenuState?(state: {project:boolean;busy:boolean;modal:boolean;playing:boolean;canUndo:boolean;canRedo:boolean;hasRecent:boolean}): void;
+      claimStartupSplash(): Promise<Result<boolean>>;
       rendererReady(): void;
       onAction(callback: (action: string) => void): () => void;
     }

@@ -17,7 +17,7 @@ test('SA-2 preload exposes only fixed, named IPC channels', () => {
     'project:open-recent', 'project:new', 'project:recovery',
     'project:recover', 'project:discard-recovery', 'project:snapshot',
     'project:dirty', 'project:close-after-save', 'project:cancel-close',
-    'app:renderer-ready', 'app:menu-state'
+    'app:renderer-ready', 'app:menu-state', 'app:claim-startup-splash'
   ];
   assert.deepEqual([...channels].sort(), [...expected].sort());
   assert.equal(new Set(channels).size, channels.length);
@@ -219,4 +219,33 @@ test('D8-B2.3-B new session cannot reuse prior session pixels',async()=>{
   reply(request,request.sessionId,{index:1,timestampUs:41667,width:2,height:2,reusePrevious:0});
   await assert.rejects(next,/Invalid browser frame reuse/);second.close();
  }finally{broker.close()}
+});
+
+test('F1-HF1 splash eligibility is consumed once per application session', () => {
+  const { createSplashSession } = require('../desktop/splash-session.cjs');
+  const session = createSplashSession();
+
+  assert.equal(session.claim(), true);
+  assert.equal(session.claim(), false);
+  assert.equal(session.claim(), false);
+  assert.equal(Object.isFrozen(session), true);
+
+  // A new application process receives fresh eligibility.
+  const nextSession = createSplashSession();
+  assert.equal(nextSession.claim(), true);
+  assert.equal(nextSession.claim(), false);
+});
+
+test('F1-HF1 splash eligibility uses the existing trusted IPC boundary', () => {
+  const source = desktop('main.cjs');
+  assert.ok(source.includes('const splashSession = createSplashSession();'));
+  assert.ok(source.includes("handle('app:claim-startup-splash', () => splashSession.claim());"));
+  assert.match(source, /function handle\(channel, fn\).*trusted\(event\)/);
+
+  const preload = desktop('preload.cjs');
+  assert.ok(preload.includes("claimStartupSplash: () => ipcRenderer.invoke('app:claim-startup-splash')"));
+
+  const windowCreation = source.indexOf('function createWindow()');
+  assert.ok(windowCreation > 0);
+  assert.ok(source.indexOf('const splashSession = createSplashSession();') < windowCreation);
 });
