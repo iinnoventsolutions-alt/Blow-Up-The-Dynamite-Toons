@@ -2,7 +2,7 @@
 
 **Application:** IInnovent Professional Storyboard
 
-**Build:** 12122026.2341
+**Build:** 12132026.0112
 
 **Platforms:** macOS ARM64 and Intel x86_64.
 
@@ -10,7 +10,8 @@
 subject to final integration and distribution approval.
 
 The final delivery build retains the accepted P5
-functional baseline. Historical development milestones
+functional baseline and the accepted F1-HF1
+once-per-application splash lifecycle correction. Historical development milestones
 are preserved below.
 
 ---

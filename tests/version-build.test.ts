@@ -31,7 +31,7 @@ test('V1124-P0 metadata has synchronized version and build', () => {
   const pkg = read(sourceRoot, 'package.json');
   const lock = read(sourceRoot, 'package-lock.json');
   assert.equal(metadata.version, '1.1.24');
-  assert.equal(metadata.build, '12122026.2341');
+  assert.equal(metadata.build, '12132026.0112');
   assert.equal(pkg.version, metadata.version);
   assert.equal(pkg.issb.version, metadata.version);
   assert.equal(pkg.issb.build, metadata.build);
