@@ -1,3 +1,20 @@
+## Version 1.1.24 — Final Delivery Candidate
+
+**Application:** IInnovent Professional Storyboard
+
+**Build:** 12122026.2341
+
+**Platforms:** macOS ARM64 and Intel x86_64.
+
+**Distribution:** Private, noncommercial distribution,
+subject to final integration and distribution approval.
+
+The final delivery build retains the accepted P5
+functional baseline. Historical development milestones
+are preserved below.
+
+---
+
 ## Version 1.1.24 — P0 Development Foundation · Build 11252026.0155
 
 The display version and semantic package version are now **1.1.24**, with initial development build **11252026.0155**. This foundation milestone changes version/build metadata and tooling only. Camera, playback, export and other enhancements belong to later phases. The project schema and file compatibility are unchanged.
