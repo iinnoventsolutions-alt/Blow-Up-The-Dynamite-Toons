@@ -43,7 +43,60 @@ jobs:
           node -e "const fs=require('fs'); const hook=fs.readFileSync('scripts/production-ffmpeg-afterpack.cjs','utf8'); if(!hook.includes(\"context.arch === 1\") || !hook.includes(\"context.arch === 3\")) process.exit(1)"
           node -e "const p=require('./package.json'); if(!p.build.afterPack || !p.scripts['package:mac:arm64'] || !p.scripts['package:mac:intel']) process.exit(1)"
       - run: npm test
+      - name: Record diagnostic decoder versions
+        run: |
+          ffmpeg -version
+          ffprobe -version
       - run: npm run test:ui
+      - name: Isolate browser capture modes
+        if: always()
+        run: node tests/diagnostics/s1-c3-capture.mjs
+      - name: Retain capture isolation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capture-isolation-macos-attempt-${{ github.run_attempt }}
+          path: test-results/s1-c3-capture/
+          retention-days: 7
+      - name: Isolate application playback renderer
+        if: always()
+        run: node tests/diagnostics/s1-c3-render.mjs
+      - name: Retain renderer isolation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: renderer-isolation-macos-attempt-${{ github.run_attempt }}
+          path: test-results/s1-c3-render/
+          retention-days: 7
+      - name: Instrument full application export
+        if: always()
+        run: node --experimental-strip-types tests/diagnostics/s1-c3-full.mjs
+      - name: Retain full application evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-application-isolation-macos-attempt-${{ github.run_attempt }}
+          path: test-results/s1-c3-full/
+          retention-days: 7
+      - name: Record browser recording checksums
+        if: always()
+        shell: bash
+        run: |
+          for file in test-results/audio-animatic-unpatched.webm test-results/audio-animatic.webm; do
+            if [ -f "$file" ]; then
+              shasum -a 256 "$file"
+            fi
+          done
+      - name: Retain browser recording diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-recordings-macos-attempt-${{ github.run_attempt }}
+          path: |
+            test-results/audio-animatic-unpatched.webm
+            test-results/audio-animatic.webm
+          if-no-files-found: warn
+          retention-days: 7
   packaging-inputs:
     runs-on: macos-15
     timeout-minutes: 5
