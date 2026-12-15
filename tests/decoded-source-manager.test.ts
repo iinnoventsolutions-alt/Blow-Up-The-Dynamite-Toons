@@ -1,0 +1,42 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createDecodedSourceManager} from '../src/decoded-source-manager.ts';
+const descriptor=(key:string,estimatedBytes=16,length=2)=>({key,estimatedBytes,async decode(){const data=new Float32Array(length);return {sampleRate:48000,length,numberOfChannels:2,getChannelData:()=>data};}});
+test('decoded manager reuses and protects leased sources',async()=>{
+ const m=createDecodedSourceManager(16);
+ const a=await m.acquire(descriptor('a'));
+ const b=await m.acquire({...descriptor('a'),decode:async()=>{throw Error('unexpected decode');}});
+ assert.equal(a.source,b.source);
+ await assert.rejects(m.acquire(descriptor('b')),RangeError);
+ a.release();a.release();
+ assert.throws(()=>a.source);
+ await assert.rejects(m.acquire(descriptor('b')),RangeError);
+ b.release();
+ const c=await m.acquire(descriptor('b'));
+ assert.equal(m.stats().retainedBytes,16);
+ m.dispose();
+ assert.equal(m.stats().retainedBytes,16);
+ c.release();
+ assert.equal(m.stats().retainedBytes,0);
+ await assert.rejects(m.acquire(descriptor('a')));
+});
+test('decoded manager rejects oversized reservations and actual sources',async()=>{
+ const m=createDecodedSourceManager(16);
+ await assert.rejects(m.acquire(descriptor('a',17)),RangeError);
+ await assert.rejects(m.acquire(descriptor('a',8,2)),RangeError);
+ assert.equal(m.stats().reservedBytes,0);
+ assert.equal(m.stats().retainedBytes,0);
+ const a=await m.acquire(descriptor('a'));
+ a.release();m.dispose();
+});
+test('decoded manager cancellation and in-flight disposal release reservations',async()=>{
+ const m=createDecodedSourceManager(16);
+ const controller=new AbortController();
+ const pending=m.acquire({...descriptor('a'),async decode(){controller.abort();return descriptor('a').decode();}},controller.signal);
+ await assert.rejects(pending,{name:'AbortError'});
+ assert.equal(m.stats().reservedBytes,0);
+ const pending2=m.acquire({...descriptor('a'),async decode(){m.dispose();return descriptor('a').decode();}});
+ await assert.rejects(pending2);
+ assert.equal(m.stats().reservedBytes,0);
+ assert.equal(m.stats().retainedBytes,0);
+});
