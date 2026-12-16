@@ -227,3 +227,11 @@ progress{width:100%;height:18px;accent-color:#ff922c}
 .format-capabilities .format-option small{font-size:11px;line-height:1.55;color:#b7c9d9}
 .format-capabilities .format-option:has(input:disabled){cursor:not-allowed}
 .format-capabilities .format-option:has(input:disabled) .format-option-title{color:#96a8b9}
+
+/* V1527-N3A structural navigation: compact controls in all workspaces. */
+.workspace-panel-navigation{display:flex;align-items:center;gap:3px;flex-shrink:0}
+.workspace-panel-navigation button{min-width:25px;padding:4px 5px;font-size:11px}
+.panel-order-controls{display:flex;justify-content:flex-end;gap:6px;padding:4px 8px;border-top:1px solid var(--line)}
+.panel-order-controls .scene-order-button{min-width:28px;min-height:24px;border:1px solid #3c4e60;border-radius:5px;font-size:14px;cursor:pointer}
+.panel-order-controls .scene-order-button:disabled{opacity:.3;cursor:default}
+@media(max-width:1130px){.workspace-panel-navigation button{padding:3px 4px}.workspace-summary{display:none}}
