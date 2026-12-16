@@ -126,3 +126,31 @@ test('scene duplication is guarded like panel duplication',()=>{
  assert.ok(main.includes('["Duplicate Scene","duplicate-scene"]'));
  assert.ok(renderer.includes("if (action === 'duplicate-scene') duplicateActiveScene()"));
 });
+
+test('A.2 structural menu move commands require exact boundary eligibility',()=>{
+ const flags={'move-panel-earlier':'canMovePanelEarlier','move-panel-later':'canMovePanelLater','move-scene-earlier':'canMoveSceneEarlier','move-scene-later':'canMoveSceneLater'};
+ for(const [command,flag] of Object.entries(flags)){
+  const eligible={project:true,hasPanel:true,[flag]:true};
+  assert.equal(commandEnabled(command,eligible),true,command);
+  for(const patch of [{[flag]:false},{[flag]:'true'},{project:false},{playing:true},{modal:true},{busy:true}])
+   assert.equal(commandEnabled(command,{...eligible,...patch}),false,command);
+ }
+ const fs=require('node:fs'),path=require('node:path');
+ const main=fs.readFileSync(path.join(__dirname,'../desktop/main.cjs'),'utf8');
+ const app=fs.readFileSync(path.join(__dirname,'../src/App.tsx'),'utf8');
+ for(const id of Object.keys(flags)){
+  assert.ok(main.includes('"'+id+'"'));
+  assert.ok(app.includes("action === '"+id+"'"));
+ }
+});
+test('A.3 navigation and stable drag cue are wired',()=>{
+ const fs=require('node:fs'),path=require('node:path');
+ const app=fs.readFileSync(path.join(__dirname,'../src/App.tsx'),'utf8');
+ const board=fs.readFileSync(path.join(__dirname,'../src/PanelBoard.tsx'),'utf8');
+ assert.ok(app.includes('resolvePanelNavigation(latest.current,selectedId,destination)'));
+ assert.ok(app.includes('Navigate storyboard panels'));
+ for(const destination of ['first','previous','next','last'])
+  assert.ok(app.includes("navigatePanel('"+destination+"')"));
+ assert.ok(board.includes('cueRef.current?.kind'));
+ assert.ok(board.includes('onMovePanelStep'));
+});
