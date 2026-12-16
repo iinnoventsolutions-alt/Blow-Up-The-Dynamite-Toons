@@ -112,9 +112,25 @@ export default function DrawingStage({onion,panel,project,layerId,tool,color,siz
  const applyCommand=(op:string)=>{
   if(op==='clear'){draft.current=null;select([]);redraw();return;}
   if(op==='select-all'){
-   // Selection remains scoped to editable artwork, never project or panel metadata.
-   const entries=eligibleLayers(working(),layerId,options.selectionScope).flatMap(l=>l.strokes.filter(s=>s.tool!=='eraser').map(s=>({layerId:l.id,id:s.id})));
-   select(entries);return;
+   // Existing bitmap selection extracts pixels into a disposable draft; preserve that
+   // contract for Select All rather than treating the bitmap background as absent.
+   const base=working();
+   const eligible=eligibleLayers(base,layerId,options.selectionScope);
+   const vectors=eligible.filter(l=>l.kind!=='bitmap').flatMap(l=>l.strokes.filter(s=>s.tool!=='eraser').map(s=>({layerId:l.id,id:s.id})));
+   if(!eligible.some(l=>l.kind==='bitmap'&&(!!l.image||l.strokes.length>0))){select(vectors);return;}
+   setBusy(true);
+   void (async()=>{
+    try{
+     const polygon:Point[]=[[-1,-1,1],[project.width+1,-1,1],[project.width+1,project.height+1,1],[-1,project.height+1,1]];
+     const raster=await rasterSelection(base,polygon);
+     if(!mounted.current||latestPanel.current.id!==base.id)return;
+     draft.current=raster.next;
+     select([...vectors,...raster.items]);
+     redraw();
+    }catch(error){onError((error as Error).message);}
+    finally{if(mounted.current)setBusy(false);}
+   })();
+   return;
   }
   if(op==='copy'||op==='cut'){
    const copied=copyArtwork(working(),selectionRef.current,layerId,options.selectionScope);
