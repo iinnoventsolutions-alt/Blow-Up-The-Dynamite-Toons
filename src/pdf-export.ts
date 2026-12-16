@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
-import { cameraAt, sceneFrames, timecode, type Project } from './model';
-import { localPanelStart, cameraCorners } from './camera';
+import { sceneFrames, timecode, type Project } from './model';
+import { cameraCorners } from './camera';
+import { pdfPanelCameraMotion, pdfPanelStartPose } from './pdf-camera-motion';
 import { drawPanel, preloadImages } from './render';
 import { pdfEntries, pdfGeometry, normalizePdfSettings, type PdfSettings, type PdfRange } from './pdf-settings';
 import { PRODUCT_NAME } from './build-info';
@@ -49,13 +50,14 @@ function captionSlots(entry:Entry,sections:CaptionSection[],height:number,lineHe
  return slots;
 }
 function pictureCanvas(entry:Entry,project:Project,s:PdfSettings,box:Box){
- const canvas=document.createElement('canvas'),start=localPanelStart(entry.scene,entry.panel),end=start+entry.panel.duration-1;
+ const canvas=document.createElement('canvas');
  // Limit raster allocation for extreme project aspect ratios; fit to the print box.
  const width=Math.max(1,Math.round(Math.min(box.w*s.dpi/72,box.h*s.dpi/72*project.width/project.height,4096)));
- drawPanel(canvas,entry.panel,project,{width,camera:s.imageMode==='camera'?cameraAt(entry.scene,start,project):undefined});
- if(s.imageMode!=='movement'||!entry.scene.camera.length)return canvas;
- const frames=[...new Set([start,end,...entry.scene.camera.filter(k=>k.frame>start&&k.frame<end).map(k=>k.frame),...Array.from({length:17},(_,i)=>Math.round(start+(end-start)*i/16))])].sort((a,b)=>a-b);
- const poses=frames.map(f=>cameraAt(entry.scene,f,project));
+ drawPanel(canvas,entry.panel,project,{width,camera:s.imageMode==='camera'?pdfPanelStartPose(project,entry.scene.id,entry.panel.id):undefined});
+ if(s.imageMode!=='movement')return canvas;
+ const motion=pdfPanelCameraMotion(project,entry.scene.id,entry.panel.id);
+ if(!motion.moving)return canvas;
+ const poses=motion.poses;
  const corners=poses.map(p=>cameraCorners(p,project));
  const points=corners.flat(),minX=Math.min(0,...points.map(p=>p[0])),minY=Math.min(0,...points.map(p=>p[1])),maxX=Math.max(project.width,...points.map(p=>p[0])),maxY=Math.max(project.height,...points.map(p=>p[1]));
  const pad=Math.max(project.width,project.height)*.025,bounds={x:minX-pad,y:minY-pad,w:maxX-minX+2*pad,h:maxY-minY+2*pad};
