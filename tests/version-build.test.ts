@@ -26,51 +26,42 @@ function read(root: string, name: string) {
   return JSON.parse(fs.readFileSync(path.join(root, name), 'utf8'));
 }
 
-test('V1124-P0 metadata has synchronized version and build', () => {
-  const metadata = read(sourceRoot, 'src/build-info.json');
-  const pkg = read(sourceRoot, 'package.json');
-  const lock = read(sourceRoot, 'package-lock.json');
-  assert.equal(metadata.version, '1.1.24');
-  assert.equal(metadata.build, '12132026.0112');
-  assert.equal(pkg.version, metadata.version);
-  assert.equal(pkg.issb.version, metadata.version);
-  assert.equal(pkg.issb.build, metadata.build);
-  assert.equal(lock.version, metadata.version);
-  assert.equal(lock.packages[''].version, metadata.version);
+test('BN.1 metadata is synchronized', () => {
+  const m = read(sourceRoot, 'src/build-info.json'), p = read(sourceRoot, 'package.json'), l = read(sourceRoot, 'package-lock.json');
+  assert.match(m.version, /^\d+\.\d+\.\d+$/);
+  assert.match(m.build, /^[1-9]\d*$/);
+  assert.ok(Number.isSafeInteger(Number(m.build)));
+  assert.equal(m.buildFormat, 'integer');
+  assert.equal(m.buildTimezone, undefined);
+  assert.deepEqual(p.issb, {version:m.version, build:m.build, buildFormat:'integer'});
+  assert.equal(p.version, m.version);
+  assert.equal(l.version, m.version);
+  assert.equal(l.packages[''].version, m.version);
 });
-
-test('V1124-P0 build-only changes retain the semantic version', t => {
+test('BN.1 explicit build, increment, version update and dependency preservation', t => {
   const root = fixture();
-  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
-  const result = invoke(root, '11262026.1030');
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(read(root, 'src/build-info.json').version, '1.1.24');
-  assert.equal(read(root, 'src/build-info.json').build, '11262026.1030');
-  assert.equal(read(root, 'package.json').version, '1.1.24');
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const m = read(root, 'src/build-info.json');
+  const p = read(root, 'package.json'), l = read(root, 'package-lock.json');
+  const n = Number(m.build);
+  for (const args of [['--build',String(n)],['--increment'],['--version',String(BigInt(m.version.split('.')[0])+1n)+'.0.0','--build',String(n+2)]]) {
+    const r = invoke(root,...args); assert.equal(r.status,0,r.stderr);
+  }
+  const next = read(root,'src/build-info.json');
+  assert.equal(next.build,String(n+2));
+  const expectedPackage = {...p,version:next.version,issb:{version:next.version,build:next.build,buildFormat:'integer'}};
+  l.version=next.version; l.packages[''].version=next.version;
+  assert.deepEqual(read(root,'package.json'),expectedPackage);
+  assert.deepEqual(read(root,'package-lock.json'),l);
 });
-
-test('V1124-P0 semantic version updates synchronize metadata and lockfile', t => {
-  const root = fixture();
-  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
-  const result = invoke(root, '11272026.0900', '--version', '1.1.25');
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(read(root, 'src/build-info.json').version, '1.1.25');
-  assert.equal(read(root, 'package.json').version, '1.1.25');
-  assert.equal(read(root, 'package-lock.json').version, '1.1.25');
-});
-
-test('V1124-P0 backwards versions and malformed timestamps do not write files', t => {
-  const root = fixture();
-  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
-  const before = fs.readFileSync(path.join(root, 'src/build-info.json'), 'utf8');
-  for (const args of [
-    ['11252026.0200', '--version', '1.1.23'],
-    ['11252026.0200', '--version', '1.1'],
-    ['02302026.1200'],
-    ['11252026.2461'],
-  ]) {
-    const result = invoke(root, ...args);
-    assert.notEqual(result.status, 0, 'Unexpected success: ' + args.join(' '));
-    assert.equal(fs.readFileSync(path.join(root, 'src/build-info.json'), 'utf8'), before);
+test('BN.1 invalid or backward inputs leave all metadata unchanged', t => {
+  const root=fixture();
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const paths=['src/build-info.json','package.json','package-lock.json'];
+  const before=paths.map(p=>fs.readFileSync(path.join(root,p),'utf8'));
+  const m=read(root,paths[0]);
+  for(const args of [[],['--build','0'],['--build','01'],['--build','1.5'],['--build','9007199254740992'],['--build',String(Number(m.build)-1)],['--version','0.0.0','--increment'],['--version','1.2','--increment'],['--increment','--build','103'],['--build','12132026.0112'],['--version','999.0.0','--build',m.build]]) {
+    assert.notEqual(invoke(root,...args).status,0,args.join(' '));
+    assert.deepEqual(paths.map(p=>fs.readFileSync(path.join(root,p),'utf8')),before);
   }
 });

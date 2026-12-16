@@ -1,3 +1,7 @@
+## Version 1.5.27 — Development Foundation · Build 102
+
+BN.1 introduces independent positive integer build identifiers. Use `npm run set-build -- --increment` or `npm run set-build -- --build 103` to designate the next build; add `--version X.Y.Z` for a version change. Packaging does not increment the build. The timestamp procedure below is historical. This development candidate is not distribution clearance.
+
 ## Version 1.1.24 — Final Delivery Candidate
 
 **Application:** IInnovent Professional Storyboard

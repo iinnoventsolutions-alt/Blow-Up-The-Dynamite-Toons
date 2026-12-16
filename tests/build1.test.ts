@@ -8,7 +8,7 @@ test('display and package build metadata remain synchronized without a version b
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
   assert.equal(info.name, 'IInnovent Professional Storyboard');
-  assert.match(info.build, /^\d{8}\.\d{4}$/); assert.equal(info.buildFormat, 'MMDDYYYY.HH24MI');
+  assert.match(info.build, /^[1-9]\d*$/); assert.ok(Number.isSafeInteger(Number(info.build))); assert.equal(info.buildFormat, 'integer');
   assert.equal(pkg.issb.build, info.build); assert.equal(pkg.issb.version, info.version);
   assert.equal(pkg.version, typeof info.version === 'number' ? `${info.version}.0.0` : info.version); assert.equal(lock.version, pkg.version);
 });
