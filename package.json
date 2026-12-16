@@ -1,6 +1,6 @@
 {
   "name": "innovent-storyboard",
-  "version": "1.1.24",
+  "version": "1.5.27",
   "private": true,
   "description": "IInnovent Professional Storyboard",
   "type": "module",
@@ -63,10 +63,9 @@
     "node": ">=24"
   },
   "issb": {
-    "version": "1.1.24",
-    "build": "12132026.0112",
-    "buildFormat": "MMDDYYYY.HH24MI",
-    "buildTimezone": "America/New_York"
+    "version": "1.5.27",
+    "build": "102",
+    "buildFormat": "integer"
   },
   "overrides": {
     "@electron/get": "5.1.0",
