@@ -1,5 +1,5 @@
-import { bounds, cloneArtwork, eligibleLayers, transformStroke, type Selected, type ToolOptions } from './artwork';
-import type { Panel, Stroke } from './model';
+import { bounds, cloneArtwork, eligibleLayers, transformStroke, type Selected, type ToolOptions } from './artwork.ts';
+import type { Panel, Stroke } from './model.ts';
 
 // Session-only snapshot. No project metadata or layer state is retained.
 export type ArtworkClipboard = ReadonlyArray<Stroke>;
