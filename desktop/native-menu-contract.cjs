@@ -1,7 +1,7 @@
 'use strict';
 // Pure menu contract. No Electron or renderer dependencies.
 const commands = Object.freeze([
- 'sound-import-audio','new-audio-track','new-track-imports','delete-audio-track','delete-audio-clip','mute-audio-track','audio-volume','new-scene','new-panel','duplicate-panel','delete-panel','rename-scene','rename-panel','panel-duration','add-transition','edit-transition','remove-transition','new-vector-layer','new-bitmap-layer','rename-layer','delete-layer','layer-up','layer-opacity','layer-lock','layer-visibility','flatten-layer','camera-animate','camera-in','camera-out','camera-add-key','camera-delete-key','camera-reset-key','camera-reset-panel','camera-reset-scene','tool-select','tool-select-color','tool-brush','tool-pencil','tool-contour','tool-pencil-editor','tool-eraser','tool-bucket','tool-shape','tool-text','tool-picker','tool-hand','tool-zoom','tool-rotate-view','tool-camera','camera-select-tool',
+ 'sound-import-audio','new-audio-track','new-track-imports','delete-audio-track','delete-audio-clip','mute-audio-track','audio-volume','new-scene','duplicate-scene','new-panel','duplicate-panel','delete-panel','rename-scene','rename-panel','panel-duration','add-transition','edit-transition','remove-transition','new-vector-layer','new-bitmap-layer','rename-layer','delete-layer','layer-up','layer-opacity','layer-lock','layer-visibility','flatten-layer','camera-animate','camera-in','camera-out','camera-add-key','camera-delete-key','camera-reset-key','camera-reset-panel','camera-reset-scene','tool-select','tool-select-color','tool-brush','tool-pencil','tool-contour','tool-pencil-editor','tool-eraser','tool-bucket','tool-shape','tool-text','tool-picker','tool-hand','tool-zoom','tool-rotate-view','tool-camera','camera-select-tool',
  'new','open','save','save-as','undo','redo','preferences','export-pdf',
  'art-cut','art-copy','art-paste','art-paste-in-place','art-select-all',
  'export-animatic','close-project','clear-recent','import-image','import-audio',
@@ -31,7 +31,7 @@ function commandEnabled(command, input) {
  }
  const requirements = {
   'new-audio-track':'canAddAudioTrack','delete-audio-track':'hasAudioTrack','delete-audio-clip':'hasAudioClip','mute-audio-track':'hasAudioTrack','audio-volume':'hasAudioTrack',
-  'duplicate-panel':'hasPanel','rename-panel':'hasPanel','panel-duration':'hasPanel','rename-scene':'hasPanel','delete-panel':'canDeletePanel',
+  'duplicate-scene':'hasPanel','duplicate-panel':'hasPanel','rename-panel':'hasPanel','panel-duration':'hasPanel','rename-scene':'hasPanel','delete-panel':'canDeletePanel',
   'add-transition':'canAddTransition','edit-transition':'hasTransition','remove-transition':'hasTransition',
   'new-vector-layer':'hasPanel','new-bitmap-layer':'hasPanel','rename-layer':'hasLayer','layer-opacity':'hasLayer','layer-lock':'hasLayer','layer-visibility':'hasLayer','delete-layer':'canDeleteLayer','layer-up':'canMoveLayer','flatten-layer':'canFlattenLayer',
   'camera-animate':'canAnimateCamera','camera-in':'hasPanel','camera-out':'hasPanel','camera-add-key':'canAddCameraKey','camera-delete-key':'canDeleteCameraKey','camera-reset-key':'canResetCameraKey','camera-reset-panel':'hasPanel','camera-reset-scene':'hasPanel'

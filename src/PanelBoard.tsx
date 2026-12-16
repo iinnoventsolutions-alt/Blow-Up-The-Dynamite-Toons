@@ -6,8 +6,8 @@ import { allPanels, sceneFrames, timecode } from './model';
 import { Thumbnail } from './Canvas';
 type DragPayload = { kind: 'panels'; ids: string[] } | { kind: 'scene'; id: string };
 type Cue = { kind: 'panels'; sceneId: string; beforeId: string | null } | { kind: 'scene'; beforeId: string | null };
-type Props = { transitionId:string; onTransition:(id:string)=>void; project: Project; view: 'drawing' | 'panel'; activeId: string; selectedIds: string[]; onSelect: (id: string) => void; onSelection: (ids: string[]) => void; renderLayers: (panel: Panel) => ReactNode; onMove: (ids: string[], sceneId: string, beforeId: string | null) => void; onMoveScene: (id: string, beforeId: string | null) => void };
-export default function PanelBoard({ transitionId,onTransition,project, view, activeId, selectedIds, onSelect, onSelection, renderLayers, onMove, onMoveScene }: Props) {
+type Props = { transitionId:string; onTransition:(id:string)=>void; project: Project; view: 'drawing' | 'panel'; activeId: string; selectedIds: string[]; onSelect: (id: string) => void; onSelection: (ids: string[]) => void; renderLayers: (panel: Panel) => ReactNode; onMove: (ids: string[], sceneId: string, beforeId: string | null) => void; onMoveScene: (id: string, beforeId: string | null) => void; onDuplicateScene: (id: string) => void };
+export default function PanelBoard({ transitionId,onTransition,project, view, activeId, selectedIds, onSelect, onSelection, renderLayers, onMove, onMoveScene, onDuplicateScene }: Props) {
   const [dragging, setDragging] = useState<DragPayload | null>(null), dragRef = useRef<DragPayload | null>(null), [cue, setCue] = useState<Cue | null>(null);
   const grid = view === 'panel';
   const begin = (e: DragEvent, payload: DragPayload) => { dragRef.current = payload; setDragging(payload); setCue(null); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('application/x-issb-move', JSON.stringify(payload)); e.dataTransfer.setData('text/plain', payload.kind === 'scene' ? payload.id : payload.ids.join(',')); };
@@ -32,6 +32,7 @@ export default function PanelBoard({ transitionId,onTransition,project, view, ac
   const slot = (s: Scene, beforeId: string | null) => <div className={`panel-drop-slot ${cue?.kind === 'panels' && cue.sceneId === s.id && cue.beforeId === beforeId ? 'active' : ''}`} data-scene-id={s.id} data-before-panel={beforeId || 'end'} aria-label={`Insert panels ${beforeId ? `before ${s.panels.find(p => p.id === beforeId)?.name}` : 'at end'} in ${s.name}`} onDragOver={e => panelCue(e, s, beforeId)} onDrop={drop}><span>Insert here</span></div>;
   const sceneHeading = (s: Scene, sceneIndex: number) => (<div className={grid ? 'scene-title' : 'film-scene-title'} onDragOver={e => { if (dragRef.current?.kind === 'scene') sceneCue(e, s.id); else panelCue(e, s, s.panels[0]?.id || null); }} onDrop={drop}>
         <button className="scene-drag-handle" draggable onDragStart={e => begin(e, { kind: 'scene', id: s.id })} onDragEnd={end} title={`Drag scene ${s.name}`} aria-label={`Drag scene ${s.name}`}>⠿</button><h2>{s.name}</h2><span>{s.panels.length} panels · {timecode(sceneFrames(s), project.fps)}</span>
+        <button className="scene-order-button" title={`Duplicate scene ${s.name}`} aria-label={`Duplicate scene ${s.name}`} onClick={()=>onDuplicateScene(s.id)}>⧉</button>
         <button className="scene-order-button" disabled={sceneIndex === 0} title={`Move scene ${s.name} earlier`} onClick={() => onMoveScene(s.id, project.scenes[sceneIndex - 1].id)}>←</button>
         <button className="scene-order-button" disabled={sceneIndex === project.scenes.length - 1} title={`Move scene ${s.name} later`} onClick={() => onMoveScene(s.id, project.scenes[sceneIndex + 2]?.id || null)}>→</button>
       </div>);

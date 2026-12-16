@@ -114,3 +114,15 @@ test('native clipboard menu preserves text fallback and uses guarded artwork rou
  assert.match(renderer,/document\.addEventListener\('focusin',publish\)/);
  assert.match(renderer,/setArtCommand\(c=>\(\{seq:c\.seq\+1,op:action\.slice\(4\)\}\)\)/);
 });
+
+test('scene duplication is guarded like panel duplication',()=>{
+ const state={project:true,hasPanel:true};
+ assert.equal(commandEnabled('duplicate-scene',state),true);
+ for(const patch of [{hasPanel:false},{project:false},{playing:true},{busy:true},{modal:true}])
+  assert.equal(commandEnabled('duplicate-scene',{...state,...patch}),false);
+ const fs=require('node:fs'),path=require('node:path');
+ const main=fs.readFileSync(path.join(__dirname,'../desktop/main.cjs'),'utf8');
+ const renderer=fs.readFileSync(path.join(__dirname,'../src/App.tsx'),'utf8');
+ assert.ok(main.includes('["Duplicate Scene","duplicate-scene"]'));
+ assert.ok(renderer.includes("if (action === 'duplicate-scene') duplicateActiveScene()"));
+});
