@@ -61,8 +61,14 @@ test('A.1 duplicated legacy panel retains its sampled camera transforms',()=>{
   {id:'cam-out',frame:first.duration-1,...moved,interpolation:'linear'}
  ];
  const result=duplicateStoryboardPanel(p,first.id);
- for(const f of [0,1,20,45,60,90,first.duration-1])
-  assert.deepEqual(cameraAt(result.project.scenes[0],first.duration+f,result.project),cameraAt(s,f,p));
+ for(const f of [0,1,20,45,60,90,first.duration-1]){
+  const copied=cameraAt(result.project.scenes[0],first.duration+f,result.project);
+  const original=cameraAt(s,f,p);
+  // Timeline frames and key IDs intentionally change on duplication.
+  // Compare the observable camera pose rather than internal key identity.
+  for(const field of ['x','y','zoom','rotation'] as const)
+   assert.equal(copied[field],original[field],`Camera ${field} differs at local frame ${f}`);
+ }
  const ids=result.project.scenes[0].camera.map(k=>k.id);
  assert.equal(new Set(ids).size,ids.length);
 });
