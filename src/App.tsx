@@ -154,10 +154,15 @@ export default function App() {
     const canDeleteCameraKey=!!panel&&(scene?.sequentialCamera?intermediate||(endpoint==='out'&&keys.some(k=>k.frame===panel.duration-1)):legacyKey);
     const canResetCameraKey=!!panel&&(scene?.sequentialCamera?(endpoint==='in'&&scene.panels[0]?.id===panel.id)||(endpoint==='out'&&cameraState?.mode==='animated')||intermediate||cameraState?.mode==='static'||cameraState?.mode==='break':legacyKey);
     const publish = () => {
+      const focus=document.activeElement;
+      const typing=focus instanceof HTMLElement&&(focus.matches('input,textarea,select')||focus.isContentEditable||!!focus.closest('[contenteditable="true"]'));
+      const artworkContext=workspace==='Drawing'&&!drawingPreview&&!!panel&&['select','contour','pencil-editor','text'].includes(tool)&&!typing;
       const state = {
       project: !!project, busy: busy || busyRef.current || importingAudio || exportProgress !== null,
       modal: !!document.querySelector('dialog[open]') || showNew || showPreferences || showHelp || showPdf || showExportFormats || showMove || !!confirm,
       playing, canUndo: !!history?.past.length, canRedo: !!history?.future.length, hasRecent: recent.length > 0,
+      artworkContext,canCopyArtwork:artworkContext&&artSelection.length>0,
+      canPasteArtwork:artworkContext&&artClipboard.length>0&&!!layer&&layer.visible&&!layer.locked,
       hasPanel:!!panel,hasLayer:!!layer,canDeletePanel:!!scene&&scene.panels.length>1,
       canAddTransition:!!project&&!!panel&&panel.duration>=2&&allPanels(project).at(-1)?.panel.id!==panel.id,
       hasTransition:!!transition,canDeleteLayer:!!layer&&!layer.locked&&!!panel&&panel.layers.length>1,
@@ -178,8 +183,10 @@ export default function App() {
     publish();
     const observer = new MutationObserver(publish);
     observer.observe(document.body, {subtree:true,childList:true,attributes:true,attributeFilter:['open']});
-    return () => observer.disconnect();
-  }, [project, busy, importingAudio, exportProgress, showNew, showPreferences, showHelp, showPdf, showExportFormats, showMove, confirm, playing, history, recent, panel, scene, layer, transition, cameraFrame, cameraEditFrame, activeCameraTarget, audioSelection, playFrame]);
+    document.addEventListener('focusin',publish);
+    document.addEventListener('focusout',publish);
+    return () => {observer.disconnect();document.removeEventListener('focusin',publish);document.removeEventListener('focusout',publish);};
+  }, [project, busy, importingAudio, exportProgress, showNew, showPreferences, showHelp, showPdf, showExportFormats, showMove, confirm, playing, history, recent, panel, scene, layer, transition, cameraFrame, cameraEditFrame, activeCameraTarget, audioSelection, playFrame, workspace, drawingPreview, tool, artSelection, artClipboard]);
   useEffect(() => { const timer = setTimeout(() => setMessage(''), 7000); return () => clearTimeout(timer); }, [message]);
   useEffect(() => {
     const prevent = (event: BeforeUnloadEvent) => { if (latest.current && serializeProject(latest.current) !== savedRef.current) { event.preventDefault(); event.returnValue = ''; } };
@@ -278,7 +285,7 @@ export default function App() {
   const historyAction = (direction: 'undo' | 'redo') => { const h = historyRef.current; if (h) { const next = direction === 'undo' ? undo(h) : redo(h); historyRef.current = next; latest.current = next.present; setHistory(next); setPlaying(false); } };
   useEffect(() => { if (!project) return; if (!findPanel(project, selectedId)) setSelectedId(allPanels(project)[0].panel.id); if (panel && !panel.layers.some(l => l.id === layerId)) setLayerSelection(prev => ({ ...prev, [panel.id]: panel.layers.at(-1)!.id })); }, [project, selectedId, layerId]);
   const actions = useRef<(action: string) => void>(() => {});
-  actions.current = (action) => { if (action !== 'save-and-close' && (document.querySelector('dialog[open]') || busyRef.current || busy || importingAudio || exportProgress !== null)) return; if (action === 'new') void beginNew(); if (action === 'open') void open(); if (action === 'save') void save(); if(action==='export-pdf'&&project){setPlaying(false);setShowPdf(true);} if (action === 'save-as') void save(true); if (action === 'save-and-close') void save(false, true); if (['art-cut','art-copy','art-paste','art-paste-in-place','art-select-all'].includes(action)) { if (workspace==='Drawing' && !drawingPreview && panel && tool==='select') setArtCommand(c=>({seq:c.seq+1,op:action.slice(4)})); return; } if (action === 'undo' || action === 'redo') historyAction(action); if (action === 'preferences') setShowPreferences(true); if(action==='performance-diagnostics')setShowPerformance(v=>!v); if (action === 'toggle-play') togglePlay();
+  actions.current = (action) => { if (action !== 'save-and-close' && (document.querySelector('dialog[open]') || busyRef.current || busy || importingAudio || exportProgress !== null)) return; if (action === 'new') void beginNew(); if (action === 'open') void open(); if (action === 'save') void save(); if(action==='export-pdf'&&project){setPlaying(false);setShowPdf(true);} if (action === 'save-as') void save(true); if (action === 'save-and-close') void save(false, true); if (['art-cut','art-copy','art-paste','art-paste-in-place','art-select-all'].includes(action)) { if (workspace==='Drawing' && !drawingPreview && panel && ['select','contour','pencil-editor','text'].includes(tool)) setArtCommand(c=>({seq:c.seq+1,op:action.slice(4)})); return; } if (action === 'undo' || action === 'redo') historyAction(action); if (action === 'preferences') setShowPreferences(true); if(action==='performance-diagnostics')setShowPerformance(v=>!v); if (action === 'toggle-play') togglePlay();
     if (action === 'help' || action === 'keyboard-shortcuts') { setHelpCategory(action === 'help' ? 'All' : 'Drawing'); setShowHelp(true); }
     if (busyRef.current || busy || importingAudio || exportProgress !== null) return;
     if (action.startsWith('open-recent:')) { const id = action.slice(12); if (id) void open(id); return; }
@@ -396,13 +403,18 @@ export default function App() {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLElement && (e.target.matches('input, textarea, select') || e.target.isContentEditable)) { if (!window.desktop && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); (e.target as HTMLElement).blur(); actions.current(e.shiftKey ? 'save-as' : 'save'); } return; }
+      if ((e.metaKey || e.ctrlKey) && !window.desktop && workspace==='Drawing' && !drawingPreview && ['select','contour','pencil-editor','text'].includes(tool)) {
+        const key=e.key.toLowerCase();
+        const op=key==='x'?'cut':key==='c'?'copy':key==='a'?'select-all':key==='v'?(e.shiftKey?'paste-in-place':'paste'):null;
+        if(op){e.preventDefault();actions.current('art-'+op);return;}
+      }
       if (e.metaKey || e.ctrlKey) { const action = { s: e.shiftKey ? 'save-as' : 'save', o: 'open', n: 'new', z: e.shiftKey ? 'redo' : 'undo' }[e.key.toLowerCase()]; if (action && !window.desktop) { e.preventDefault(); actions.current(action); } return; }
       if (document.querySelector('dialog[open]')) return;
       const t = { v:'select', b:'brush', p:'pencil', t:'text', e:'eraser', f:'bucket', u:'shape', i:'picker', h:'hand', c:'camera', r:'rotate-view', z:'zoom' }[e.key.toLowerCase()] as Tool | undefined; if (t) { setTool(t); if(workspace==='Drawing'){setAudioSelection(null);setDrawingPreview(false);setPlaying(false);} }
       if ((workspace === 'Pitch' || workspace === 'Timeline') && e.code === 'Space') { e.preventDefault(); actions.current('toggle-play'); }
     };
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
-  }, [workspace]);
+  }, [workspace,drawingPreview,tool]);
   useAudioPlayback(project,playing,playFrame,frame=>{setPlayFrame(frame);if(project)setSelectedId(panelAtFrame(project,frame).panel.id);},()=>setPlaying(false),report);
   const addPanel = () => { if (!scene) return; const p = makePanel(nextName('Panel',scene.panels.map(p=>p.name),preferences.panelDigits), project!.fps); p.duration = preferences.defaultSeconds * project!.fps;p.layers[0].kind=preferences.defaultLayerKind; edit(draft => draft.scenes.find(s => s.id === scene.id)!.panels.push(p)); select(p.id); };
   const addScene = () => { if (!project) return; const s = makeScene(nextName('Scene',project.scenes.map(s=>s.name),preferences.sceneDigits,preferences.sceneIncrement), project.fps); s.panels[0].name=nextName('Panel',[],preferences.panelDigits);s.panels[0].layers[0].kind=preferences.defaultLayerKind;s.panels[0].duration = preferences.defaultSeconds * project.fps; edit(draft => { if (draft.scenes.every(existing=>!!existing.sequentialCamera)) { s.sequentialCamera={version:1,panels:{}}; draft.schemaVersion=5; } draft.scenes.push(s); }); select(s.panels[0].id); };

@@ -88,3 +88,29 @@ test('native import uses fixed user-activated events and existing renderer guard
  }
  assert.match(renderer,/enableSequentialPanelAnimation\(latest.current!,scene.id,panel.id\)/);
 });
+
+test('artwork commands require focused Drawing context and eligible selection/clipboard',()=>{
+ const state={project:true,artworkContext:true,canCopyArtwork:true,canPasteArtwork:true};
+ for(const id of ['art-cut','art-copy','art-paste','art-paste-in-place','art-select-all']) {
+  assert.equal(commandEnabled(id,state),true,id);
+  assert.equal(commandEnabled(id,{...state,artworkContext:false}),false,id);
+  assert.equal(commandEnabled(id,{...state,playing:true}),false,id);
+ }
+ assert.equal(commandEnabled('art-cut',{...state,canCopyArtwork:false}),false);
+ assert.equal(commandEnabled('art-copy',{...state,canCopyArtwork:false}),false);
+ assert.equal(commandEnabled('art-paste',{...state,canPasteArtwork:false}),false);
+ assert.equal(commandEnabled('art-paste-in-place',{...state,canPasteArtwork:false}),false);
+ for(const key of ['artworkContext','canCopyArtwork','canPasteArtwork'])
+  assert.equal(commandEnabled(key==='canPasteArtwork'?'art-paste':'art-copy',{...state,[key]:'true'}),false);
+});
+test('native clipboard menu preserves text fallback and uses guarded artwork routing',()=>{
+ const fs=require('node:fs'),path=require('node:path');
+ const main=fs.readFileSync(path.join(__dirname,'../desktop/main.cjs'),'utf8');
+ const renderer=fs.readFileSync(path.join(__dirname,'../src/App.tsx'),'utf8');
+ assert.match(main,/menuState\.artworkContext/);
+ assert.match(main,/action\('art-'\+operation\)/);
+ assert.match(main,/web\[method\]\(\)/);
+ for(const op of ['cut','copy','paste','paste-in-place','select-all'])assert.ok(main.includes("clipboardAction('"+op+"')"));
+ assert.match(renderer,/document\.addEventListener\('focusin',publish\)/);
+ assert.match(renderer,/setArtCommand\(c=>\(\{seq:c\.seq\+1,op:action\.slice\(4\)\}\)\)/);
+});

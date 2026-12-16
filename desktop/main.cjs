@@ -122,7 +122,25 @@ app.whenReady().then(async () => {
   const menus = [];
   if (process.platform === 'darwin') menus.push({ label: metadata.name, submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { type: 'separator' }, { label: 'Quit', accelerator: 'Cmd+Q', click: requestQuit }] });
   menus.push({ label: 'File', submenu: [{ label: 'New Project', id:'new', accelerator: 'CmdOrCtrl+N', click: action('new') }, { label: 'Open…', id:'open', accelerator: 'CmdOrCtrl+O', click: action('open') }, { type: 'separator' }, { label: 'Save', accelerator: 'CmdOrCtrl+S', id: 'save', click: action('save') }, { label: 'Save As…', accelerator: 'CmdOrCtrl+Shift+S', id: 'save-as', click: action('save-as') }, { type: 'separator' }, { label: 'Export PDF…', id: 'export-pdf', click: action('export-pdf') }, { type: 'separator' }, { label: 'Close', click: () => closeWindow(win) }] });
-  menus.push({ label: 'Edit', submenu: [{ label: 'Undo', accelerator: 'CmdOrCtrl+Z', id: 'undo', click: action('undo') }, { label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', id: 'redo', click: action('redo') }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }, { type: 'separator' }, { label: 'Preferences…', id:'preferences', click: action('preferences') }] });
+  // Keep native text operations intact while routing drawing edits through the guarded renderer contract.
+  const clipboardAction = (operation) => () => {
+    if (!windowIsUsable(win)) return;
+    if (menuState.artworkContext) { action('art-'+operation)(); return; }
+    const web = win.webContents;
+    const method = operation==='select-all'?'selectAll':operation==='paste-in-place'?'paste':operation;
+    if (typeof web[method]==='function') web[method]();
+  };
+  menus.push({ label: 'Edit', submenu: [
+    { label: 'Undo', accelerator: 'CmdOrCtrl+Z', id: 'undo', click: action('undo') },
+    { label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', id: 'redo', click: action('redo') },
+    { type: 'separator' },
+    { label: 'Cut', accelerator: 'CmdOrCtrl+X', id:'edit-cut', click:clipboardAction('cut') },
+    { label: 'Copy', accelerator: 'CmdOrCtrl+C', id:'edit-copy', click:clipboardAction('copy') },
+    { label: 'Paste', accelerator: 'CmdOrCtrl+V', id:'edit-paste', click:clipboardAction('paste') },
+    { label: 'Paste in Place', accelerator: 'CmdOrCtrl+Shift+V', id:'edit-paste-in-place', click:clipboardAction('paste-in-place') },
+    { label: 'Select All', accelerator: 'CmdOrCtrl+A', id:'edit-select-all', click:clipboardAction('select-all') },
+    { type: 'separator' }, { label: 'Preferences…', id:'preferences', click: action('preferences') }
+  ] });
   const {createGuardedReloadMenu}=require('./guarded-reload.cjs');
   const reloadMenu=createGuardedReloadMenu({app,platform:process.platform,env:process.env,getWindow:()=>win,canReload:()=>!dirty&&!closePrompt&&!quitRequested&&!guardedQuit.pending(),pageURL});
   menus.push({ label: 'View', submenu: [{ role: 'togglefullscreen' }, { type: 'separator' }, { label: 'Performance Diagnostics', accelerator: 'CmdOrCtrl+Shift+I', click: action('performance-diagnostics') }, ...reloadMenu] });
