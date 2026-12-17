@@ -235,3 +235,14 @@ export function duplicateStoryboardPanel(project:Project,panelId:string){
  const next=editProject(project,draft=>{const scene=draft.scenes.find(s=>s.id===found.scene.id)!;scene.panels.splice(scene.panels.findIndex(p=>p.id===panelId)+1,0,copy);if(scene.sequentialCamera){const source=scene.sequentialCamera.panels[panelId];if(source)scene.sequentialCamera={...scene.sequentialCamera,panels:{...scene.sequentialCamera.panels,[copy.id]:structuredClone(source)}};}else rebuildPanelCameras(project,draft,new Set([scene.id]),new Map([[copy.id,panelId]]));});
  return {project:next,panelId:copy.id};
 }
+
+/** Delete one scene atomically; surviving scene-local cameras and absolute audio stay intact. */
+export function removeStoryboardScene(project:Project,sceneId:string){
+ const index=project.scenes.findIndex(s=>s.id===sceneId);
+ if(index<0)throw new Error('Scene no longer exists.');
+ if(project.scenes.length<=1)throw new Error('Keep at least one scene.');
+ const next=editProject(project,draft=>{draft.scenes.splice(index,1);});
+ const destination=next.scenes.slice(index).find(s=>s.panels.length)||next.scenes.slice(0,index).reverse().find(s=>s.panels.length);
+ if(!destination)throw new Error('Keep at least one panel in the project.');
+ return {project:next,panelId:destination.panels[0].id};
+}
