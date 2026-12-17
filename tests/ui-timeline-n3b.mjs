@@ -31,7 +31,13 @@ try {
  await page.getByRole('button',{name:'Timeline zoom out',exact:true}).click();
  assert(await width()<before);assert.equal(await frame(),43200);
  const slider=page.getByRole('slider',{name:'Timeline zoom',exact:true});
- await slider.fill(await slider.getAttribute('max'));assert.equal(await frame(),43200);
+ const zoomedOutWidth=await width();
+ await slider.focus();
+ await slider.press('End');
+ await page.waitForFunction(previous=>document.querySelector('.timeline-timebody').getBoundingClientRect().width>previous,zoomedOutWidth);
+ assert(await width()>zoomedOutWidth,'slider increases timeline width');
+ assert.equal(await frame(),43200);
+ console.log('PASS N3B: slider keyboard interaction preserves playhead');
  await page.getByRole('button',{name:'Fit timeline',exact:true}).click();
  const viewport=await page.locator('.timeline-scroll').evaluate(el=>el.clientWidth);
  assert(await width()<=viewport+1,'long timeline fits viewport');
