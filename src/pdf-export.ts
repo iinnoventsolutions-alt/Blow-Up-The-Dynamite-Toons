@@ -14,8 +14,8 @@ async function image(source:string){const im=new Image();im.src=source;await im.
 const yieldUI=()=>new Promise<void>(r=>setTimeout(r,0));
 function check(signal:AbortSignal){if(signal.aborted)throw new Error('PDF export cancelled.');}
 type Entry=ReturnType<typeof pdfEntries>[number];
-type CaptionSection={heading:string;lines:string[];transition?:Transition};
-type Slot={entry:Entry;sections:CaptionSection[];continued:boolean};
+type CaptionSection={heading:string;lines:string[]};
+type Slot={entry:Entry;sections:CaptionSection[];continued:boolean;transition?:Transition};
 type Box={x:number;y:number;w:number;h:number};
 function fit(width:number,height:number,b:Box){const scale=Math.min(b.w/width,b.h/height);return {x:b.x+(b.w-width*scale)/2,y:b.y+(b.h-height*scale)/2,w:width*scale,h:height*scale};}
 function slotBoxes(s:PdfSettings,x:number,y:number,w:number,h:number){
@@ -30,8 +30,6 @@ function captionSections(doc:jsPDF,entry:Entry,project:Project,s:PdfSettings,wid
  for(const key of ['dialogue','action','notes','slugging'] as const)if(s[key]&&entry.panel[key].trim()){
   result.push({heading:({dialogue:'Dialogue',action:'Action',notes:'Notes',slugging:'Slugging'})[key],lines:doc.splitTextToSize(entry.panel[key],width) as string[]});
  }
- const t=s.transitions&&project.transitions.find(t=>t.fromId===entry.panel.id);
- if(t)result.push({heading:'Transition',transition:t,lines:doc.splitTextToSize(({dissolve:'Dissolve','edge-wipe':'Edge wipe','clock-wipe':'Clock wipe',slide:'Slide'})[t.type]+' · '+timecode(t.duration,project.fps)+(t.type==='edge-wipe'||t.type==='slide'?' · '+t.direction:'')+' · Outgoing',Math.max(12,width-30))});
  return result;
 }
 function captionSlots(entry:Entry,sections:CaptionSection[],height:number,lineHeight:number):Slot[]{
@@ -43,7 +41,7 @@ function captionSlots(entry:Entry,sections:CaptionSection[],height:number,lineHe
    const count=Math.floor((remaining-12)/lineHeight)-1;
    if(count<1){if(!current.length)throw new Error('Caption area is too small. Reduce the caption size or margins.');flush();continue;}
    const lines=section.lines.slice(offset,offset+count);
-   current.push({heading:section.heading,lines,transition:section.transition});remaining-=12+(lines.length+1)*lineHeight+gap;offset+=lines.length;
+   current.push({heading:section.heading,lines});remaining-=12+(lines.length+1)*lineHeight+gap;offset+=lines.length;
   }
  }
  if(current.length||!slots.length)flush();
@@ -84,6 +82,9 @@ export async function createStoryboardPdf(project:Project,raw:PdfSettings,range:
   for(const slot of captionSlots(entry,sections,boxes.caption.h,s.fontSize*1.35)){
    if(page.length===g.rows*g.cols)flush();page.push(slot);if(pages.length>500)throw new Error('PDF exceeds 500 pages. Choose a smaller export range.');
   }
+  const next=entries[entries.indexOf(entry)+1];
+  const transition=s.transitions&&next&&project.transitions.find(t=>t.fromId===entry.panel.id&&t.toId===next.panel.id);
+  if(transition){if(page.length===g.rows*g.cols)flush();page.push({entry,sections:[],continued:false,transition});}
  }flush();
  if(pages.length+(s.cover?1:0)>500)throw new Error('PDF exceeds 500 pages. Choose a smaller export range.');
  const textContent=[project.subtitle,...entries.flatMap(e=>[e.scene.name,e.panel.name,...(['dialogue','action','notes','slugging'] as const).filter(k=>s[k]).map(k=>e.panel[k])])].join('');
@@ -127,6 +128,31 @@ export async function createStoryboardPdf(project:Project,raw:PdfSettings,range:
   for(let i=0;i<pages[p].length;i++){
    check(signal);const slot=pages[p][i],{entry}=slot,x=s.margin+(i%g.cols)*(g.cw+g.gap),y=g.top+Math.floor(i/g.cols)*(g.ch+g.gap),b=slotBoxes(s,x,y,g.cw,g.ch);
    doc.setTextColor('#172b43');doc.setDrawColor('#687584');doc.setLineWidth(.5);
+   if(slot.transition){
+    const t=slot.transition,name=({dissolve:'Dissolve','edge-wipe':'Edge wipe','clock-wipe':'Clock wipe',slide:'Slide'})[t.type];
+    const hw=b.header.w*.75;
+    doc.rect(b.header.x,b.header.y,hw,b.header.h);doc.rect(b.header.x+hw,b.header.y,b.header.w-hw,b.header.h);
+    doc.setFont('Storyboard','normal');doc.setFontSize(8);
+    doc.text(short(name,hw-8),b.header.x+hw/2,b.header.y+12,{align:'center'});
+    if(t.type==='edge-wipe'||t.type==='slide')doc.text(t.direction,b.header.x+hw/2,b.header.y+25,{align:'center'});
+    doc.setFontSize(7);doc.text(short('Duration',b.header.w-hw-6),b.header.x+hw+3,b.header.y+10);
+    doc.text(timecode(t.duration,project.fps),b.header.x+b.header.w-3,b.header.y+25,{align:'right'});
+    doc.rect(b.picture.x,b.picture.y,b.picture.w,b.picture.h);doc.rect(b.caption.x,b.caption.y,b.caption.w,b.caption.h);
+    const f=fit(project.width,project.height,{x:b.picture.x+4,y:b.picture.y+4,w:b.picture.w-8,h:b.picture.h-8});
+    const {x,y,w,h}=f,cx=x+w/2,cy=y+h/2;
+    doc.setDrawColor(0);doc.setFillColor(0);doc.setLineWidth(.8);
+    if(t.type==='dissolve'){doc.triangle(x,y,x+w,y,cx,cy,'F');doc.triangle(x,y+h,x+w,y+h,cx,cy,'F');}
+    else if(t.type==='clock-wipe'){const r=Math.min(w,h)*.41;doc.circle(cx,cy,r,'S');doc.triangle(cx,cy,cx,cy-r,cx+r,cy,'F');doc.line(cx,cy,cx,cy-r);doc.line(cx,cy,cx+r,cy);}
+    else {
+     const dx=t.direction==='left'?-1:t.direction==='right'?1:0,dy=t.direction==='up'?-1:t.direction==='down'?1:0;
+     if(t.type==='edge-wipe'){doc.rect(dx<0?cx:x,dy<0?cy:y,dx?w/2:w,dy?h/2:h,'F');}
+     else {doc.rect(x+w*.06,y+h*.18,w*.46,h*.64,'F');doc.setFillColor(255);doc.rect(x+w*.48,y+h*.18,w*.46,h*.64,'FD');}
+     const len=Math.min(w,h)*.32,ex=cx+dx*len,ey=cy+dy*len,ax=cx-dx*len,ay=cy-dy*len,k=len*.35;
+     for(const color of [255,0]){doc.setDrawColor(color);doc.setLineWidth(color===255?3:1.2);doc.line(ax,ay,ex,ey);doc.line(ex,ey,ex-dx*k+dy*k,ey-dy*k-dx*k);doc.line(ex,ey,ex-dx*k-dy*k,ey-dy*k+dx*k);}
+    }
+    doc.setDrawColor(0);doc.setLineWidth(.5);doc.rect(x,y,w,h);
+    progress((p+(i+1)/pages[p].length)/pages.length);await yieldUI();continue;
+   }
    const half=b.header.w/2;
    [entry.scene.name,entry.panel.name].forEach((name,index)=>{
     const hx=b.header.x+index*half;
@@ -149,15 +175,7 @@ export async function createStoryboardPdf(project:Project,raw:PdfSettings,range:
     doc.rect(b.caption.x,cy,b.caption.w,height);
     doc.setFont('Storyboard','bold');doc.text(section.heading,b.caption.x+6,cy+6+s.fontSize);
     doc.setFont('Storyboard','normal');
-    if(section.transition){
-     const x=b.caption.x+6,y=cy+8+s.fontSize+lineHeight-8,w=22,h=10,t=section.transition;
-     doc.setDrawColor('#222222');doc.setLineWidth(.8);
-     if(t.type==='dissolve'){doc.triangle(x,y,x+w,y+h/2,x,y+h,'S');doc.triangle(x+w,y,x,y+h/2,x+w,y+h,'S');}
-     else if(t.type==='clock-wipe'){doc.circle(x+w/2,y+h/2,h/2,'S');doc.line(x+w/2,y+h/2,x+w/2,y);doc.line(x+w/2,y+h/2,x+w/2+h/2,y+h/2);}
-     else {doc.rect(x,y,w,h);if(t.type==='edge-wipe'){if(t.direction==='up'||t.direction==='down')doc.line(x,y+h/2,x+w,y+h/2);else doc.line(x+w/2,y,x+w/2,y+h);}else{const dx=t.direction==='left'?-1:t.direction==='right'?1:0,dy=t.direction==='up'?-1:t.direction==='down'?1:0,cx=x+w/2,cy2=y+h/2,ex=cx+dx*4,ey=cy2+dy*4;doc.line(cx-dx*4,cy2-dy*4,ex,ey);doc.line(ex,ey,ex-dx*3+dy*3,ey-dy*3+dx*3);doc.line(ex,ey,ex-dx*3-dy*3,ey-dy*3-dx*3);}}
-     doc.setDrawColor('#687584');doc.setLineWidth(.5);
-    }
-    doc.text(section.lines,b.caption.x+6+(section.transition?30:0),cy+6+s.fontSize+lineHeight,{lineHeightFactor:1.35});
+    doc.text(section.lines,b.caption.x+6,cy+6+s.fontSize+lineHeight,{lineHeightFactor:1.35});
     cy+=height+4;
    }
 
