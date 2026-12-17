@@ -140,13 +140,13 @@ export async function createStoryboardPdf(project:Project,raw:PdfSettings,range:
     doc.rect(b.picture.x,b.picture.y,b.picture.w,b.picture.h);doc.rect(b.caption.x,b.caption.y,b.caption.w,b.caption.h);
     const f=fit(project.width,project.height,{x:b.picture.x+4,y:b.picture.y+4,w:b.picture.w-8,h:b.picture.h-8});
     const {x,y,w,h}=f,cx=x+w/2,cy=y+h/2;
-    doc.setDrawColor(0);doc.setFillColor(0);doc.setLineWidth(.8);
+    doc.setDrawColor(0);doc.setFillColor('#000000');doc.setLineWidth(.8);
     if(t.type==='dissolve'){doc.triangle(x,y,x+w,y,cx,cy,'F');doc.triangle(x,y+h,x+w,y+h,cx,cy,'F');}
     else if(t.type==='clock-wipe'){const r=Math.min(w,h)*.41;doc.circle(cx,cy,r,'S');doc.triangle(cx,cy,cx,cy-r,cx+r,cy,'F');doc.line(cx,cy,cx,cy-r);doc.line(cx,cy,cx+r,cy);}
     else {
      const dx=t.direction==='left'?-1:t.direction==='right'?1:0,dy=t.direction==='up'?-1:t.direction==='down'?1:0;
      if(t.type==='edge-wipe'){doc.rect(dx<0?cx:x,dy<0?cy:y,dx?w/2:w,dy?h/2:h,'F');}
-     else {doc.rect(x+w*.06,y+h*.18,w*.46,h*.64,'F');doc.setFillColor(255);doc.rect(x+w*.48,y+h*.18,w*.46,h*.64,'FD');}
+     else {doc.rect(x+w*.06,y+h*.18,w*.46,h*.64,'F');doc.setFillColor('#ffffff');doc.rect(x+w*.48,y+h*.18,w*.46,h*.64,'FD');}
      const len=Math.min(w,h)*.32,ex=cx+dx*len,ey=cy+dy*len,ax=cx-dx*len,ay=cy-dy*len,k=len*.35;
      for(const color of [255,0]){doc.setDrawColor(color);doc.setLineWidth(color===255?3:1.2);doc.line(ax,ay,ex,ey);doc.line(ex,ey,ex-dx*k+dy*k,ey-dy*k-dx*k);doc.line(ex,ey,ex-dx*k-dy*k,ey-dy*k+dx*k);}
     }
