@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf';
-import { sceneFrames, timecode, type Project } from './model';
+import { sceneFrames, timecode, type Project, type Transition } from './model';
 import { cameraCorners } from './camera';
 import { pdfPanelCameraMotion, pdfPanelStartPose } from './pdf-camera-motion';
 import { drawPanel, preloadImages } from './render';
@@ -14,7 +14,7 @@ async function image(source:string){const im=new Image();im.src=source;await im.
 const yieldUI=()=>new Promise<void>(r=>setTimeout(r,0));
 function check(signal:AbortSignal){if(signal.aborted)throw new Error('PDF export cancelled.');}
 type Entry=ReturnType<typeof pdfEntries>[number];
-type CaptionSection={heading:string;lines:string[]};
+type CaptionSection={heading:string;lines:string[];transition?:Transition};
 type Slot={entry:Entry;sections:CaptionSection[];continued:boolean};
 type Box={x:number;y:number;w:number;h:number};
 function fit(width:number,height:number,b:Box){const scale=Math.min(b.w/width,b.h/height);return {x:b.x+(b.w-width*scale)/2,y:b.y+(b.h-height*scale)/2,w:width*scale,h:height*scale};}
@@ -31,7 +31,7 @@ function captionSections(doc:jsPDF,entry:Entry,project:Project,s:PdfSettings,wid
   result.push({heading:({dialogue:'Dialogue',action:'Action',notes:'Notes',slugging:'Slugging'})[key],lines:doc.splitTextToSize(entry.panel[key],width) as string[]});
  }
  const t=s.transitions&&project.transitions.find(t=>t.fromId===entry.panel.id);
- if(t)result.push({heading:'Transition',lines:doc.splitTextToSize(t.type.replaceAll('-',' ')+' · '+t.direction+' · '+timecode(t.duration,project.fps),width)});
+ if(t)result.push({heading:'Transition',transition:t,lines:doc.splitTextToSize(({dissolve:'Dissolve','edge-wipe':'Edge wipe','clock-wipe':'Clock wipe',slide:'Slide'})[t.type]+' · '+timecode(t.duration,project.fps)+(t.type==='edge-wipe'||t.type==='slide'?' · '+t.direction:'')+' · Outgoing',Math.max(12,width-30))});
  return result;
 }
 function captionSlots(entry:Entry,sections:CaptionSection[],height:number,lineHeight:number):Slot[]{
@@ -43,7 +43,7 @@ function captionSlots(entry:Entry,sections:CaptionSection[],height:number,lineHe
    const count=Math.floor((remaining-12)/lineHeight)-1;
    if(count<1){if(!current.length)throw new Error('Caption area is too small. Reduce the caption size or margins.');flush();continue;}
    const lines=section.lines.slice(offset,offset+count);
-   current.push({heading:section.heading,lines});remaining-=12+(lines.length+1)*lineHeight+gap;offset+=lines.length;
+   current.push({heading:section.heading,lines,transition:section.transition});remaining-=12+(lines.length+1)*lineHeight+gap;offset+=lines.length;
   }
  }
  if(current.length||!slots.length)flush();
@@ -147,7 +147,16 @@ export async function createStoryboardPdf(project:Project,raw:PdfSettings,range:
     const height=12+(section.lines.length+1)*lineHeight;
     doc.rect(b.caption.x,cy,b.caption.w,height);
     doc.setFont('Storyboard','bold');doc.text(section.heading,b.caption.x+6,cy+6+s.fontSize);
-    doc.setFont('Storyboard','normal');doc.text(section.lines,b.caption.x+6,cy+6+s.fontSize+lineHeight,{lineHeightFactor:1.35});
+    doc.setFont('Storyboard','normal');
+    if(section.transition){
+     const x=b.caption.x+6,y=cy+8+s.fontSize+lineHeight-8,w=22,h=10,t=section.transition;
+     doc.setDrawColor('#222222');doc.setLineWidth(.8);
+     if(t.type==='dissolve'){doc.triangle(x,y,x+w,y+h/2,x,y+h,'S');doc.triangle(x+w,y,x,y+h/2,x+w,y+h,'S');}
+     else if(t.type==='clock-wipe'){doc.circle(x+w/2,y+h/2,h/2,'S');doc.line(x+w/2,y+h/2,x+w/2,y);doc.line(x+w/2,y+h/2,x+w/2+h/2,y+h/2);}
+     else {doc.rect(x,y,w,h);if(t.type==='edge-wipe'){if(t.direction==='up'||t.direction==='down')doc.line(x,y+h/2,x+w,y+h/2);else doc.line(x+w/2,y,x+w/2,y+h);}else{const dx=t.direction==='left'?-1:t.direction==='right'?1:0,dy=t.direction==='up'?-1:t.direction==='down'?1:0,cx=x+w/2,cy2=y+h/2,ex=cx+dx*4,ey=cy2+dy*4;doc.line(cx-dx*4,cy2-dy*4,ex,ey);doc.line(ex,ey,ex-dx*3+dy*3,ey-dy*3+dx*3);doc.line(ex,ey,ex-dx*3-dy*3,ey-dy*3-dx*3);}}
+     doc.setDrawColor('#687584');doc.setLineWidth(.5);
+    }
+    doc.text(section.lines,b.caption.x+6+(section.transition?30:0),cy+6+s.fontSize+lineHeight,{lineHeightFactor:1.35});
     cy+=height+4;
    }
 
