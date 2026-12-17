@@ -154,3 +154,16 @@ test('A.3 navigation and stable drag cue are wired',()=>{
  assert.ok(board.includes('cueRef.current?.kind'));
  assert.ok(board.includes('onMovePanelStep'));
 });
+
+test('A.4 scene deletion requires explicit eligibility and idle state',()=>{
+ const state={project:true,canDeleteScene:true};
+ assert.equal(commandEnabled('delete-scene',state),true);
+ for(const patch of [{project:false},{canDeleteScene:false},{canDeleteScene:'true'},{playing:true},{busy:true},{modal:true}])
+  assert.equal(commandEnabled('delete-scene',{...state,...patch}),false);
+ const fs=require('node:fs'),path=require('node:path');
+ const main=fs.readFileSync(path.join(__dirname,'../desktop/main.cjs'),'utf8');
+ const app=fs.readFileSync(path.join(__dirname,'../src/App.tsx'),'utf8');
+ assert.ok(main.includes('["Delete Scene…","delete-scene"]'));
+ assert.ok(app.includes("if (action === 'delete-scene') void removeScene()"));
+ assert.ok(app.includes('latest.current!==current||busyRef.current'));
+});
