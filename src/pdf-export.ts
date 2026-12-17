@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { sceneFrames, timecode, type Project, type Transition } from './model';
 import { cameraCorners } from './camera';
-import { pdfPanelCameraMotion, pdfPanelStartPose } from './pdf-camera-motion';
+import { pdfPanelCameraMotion, pdfPanelStartPose, pdfCameraPresentation } from './pdf-camera-motion';
 import { drawPanel, preloadImages } from './render';
 import { pdfEntries, pdfGeometry, normalizePdfSettings, type PdfSettings, type PdfRange } from './pdf-settings';
 import { PRODUCT_NAME } from './build-info';
@@ -56,8 +56,9 @@ function pictureCanvas(entry:Entry,project:Project,s:PdfSettings,box:Box){
  drawPanel(canvas,entry.panel,project,{width,camera:s.imageMode==='camera'?pdfPanelStartPose(project,entry.scene.id,entry.panel.id):undefined});
  if(s.imageMode!=='movement')return canvas;
  const motion=pdfPanelCameraMotion(project,entry.scene.id,entry.panel.id);
- if(!motion.moving)return canvas;
- const poses=motion.poses;
+ const presentation=pdfCameraPresentation(project,motion);
+ if(presentation==='default')return canvas;
+ const poses=presentation==='static'?[motion.poses[0]]:motion.poses;
  const corners=poses.map(p=>cameraCorners(p,project));
  const points=corners.flat(),minX=Math.min(0,...points.map(p=>p[0])),minY=Math.min(0,...points.map(p=>p[1])),maxX=Math.max(project.width,...points.map(p=>p[0])),maxY=Math.max(project.height,...points.map(p=>p[1]));
  const pad=Math.max(project.width,project.height)*.025,bounds={x:minX-pad,y:minY-pad,w:maxX-minX+2*pad,h:maxY-minY+2*pad};
@@ -66,9 +67,9 @@ function pictureCanvas(entry:Entry,project:Project,s:PdfSettings,box:Box){
  const ctx=result.getContext('2d')!;ctx.fillStyle='white';ctx.fillRect(0,0,result.width,result.height);ctx.scale(scale,scale);ctx.translate(-bounds.x,-bounds.y);ctx.drawImage(canvas,0,0,project.width,project.height);
  ctx.lineWidth=Math.max(.6*s.dpi/72/scale,project.width/450);
  const first=corners[0],last=corners.at(-1)!;
- ctx.strokeStyle='#8c90db';for(let i=0;i<4;i++){ctx.beginPath();corners.forEach((c,n)=>n?ctx.lineTo(...c[i]):ctx.moveTo(...c[i]));ctx.stroke();}
+ ctx.strokeStyle='#8c90db';if(presentation==='animated')for(let i=0;i<4;i++){ctx.beginPath();corners.forEach((c,n)=>n?ctx.lineTo(...c[i]):ctx.moveTo(...c[i]));ctx.stroke();}
  const same=first.every((p,i)=>Math.hypot(p[0]-last[i][0],p[1]-last[i][1])<.01);
- (same?[first]:[first,last]).forEach((c,i)=>{ctx.strokeStyle=ctx.fillStyle=i?'#d93237':'#159447';ctx.beginPath();c.forEach((p,n)=>n?ctx.lineTo(...p):ctx.moveTo(...p));ctx.closePath();ctx.stroke();const z=3*s.dpi/72/scale;c.forEach(([x,y])=>ctx.fillRect(x-z/2,y-z/2,z,z));ctx.font=7*s.dpi/72/scale+'px sans-serif';const label=same?'IN / OUT':i?'OUT':'IN';const tx=Math.max(bounds.x+z,Math.min(bounds.x+bounds.w-ctx.measureText(label).width-z,c[0][0]+z)),ty=Math.max(bounds.y+z*3,Math.min(bounds.y+bounds.h-z,c[0][1]+z*3));ctx.fillText(label,tx,ty);});
+ (same?[first]:[first,last]).forEach((c,i)=>{ctx.strokeStyle=ctx.fillStyle=i?'#d93237':'#159447';ctx.beginPath();c.forEach((p,n)=>n?ctx.lineTo(...p):ctx.moveTo(...p));ctx.closePath();ctx.stroke();const z=3*s.dpi/72/scale;c.forEach(([x,y])=>ctx.fillRect(x-z/2,y-z/2,z,z));ctx.font=7*s.dpi/72/scale+'px sans-serif';const label=presentation==='static'?'Camera':same?'IN / OUT':i?'OUT':'IN';const tx=Math.max(bounds.x+z,Math.min(bounds.x+bounds.w-ctx.measureText(label).width-z,c[0][0]+z)),ty=Math.max(bounds.y+z*3,Math.min(bounds.y+bounds.h-z,c[0][1]+z*3));ctx.fillText(label,tx,ty);});
  return result;
 }
 export async function createStoryboardPdf(project:Project,raw:PdfSettings,range:PdfRange,signal:AbortSignal,progress:(n:number)=>void=()=>{}){
