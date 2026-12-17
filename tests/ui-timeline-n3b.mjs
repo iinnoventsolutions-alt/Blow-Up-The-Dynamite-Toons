@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import {chromium} from 'playwright';
+import {spawn} from 'node:child_process';
+import {makeProject,makePanel} from '../src/model.ts';
+const server=process.env.APP_URL?null:spawn(process.execPath,['desktop/preview.cjs'],{stdio:'ignore'});
+const url=process.env.APP_URL||'http://127.0.0.1:4317';
+let browser;
+try {
+ for(let i=0;i<100;i++){try{if((await fetch(url)).ok)break;}catch{}await new Promise(r=>setTimeout(r,100));}
+ browser=await chromium.launch({headless:true,...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{})});
+ const page=await browser.newPage({viewport:{width:1500,height:1000}});
+ const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.goto(url);
+ const p=makeProject('N3B timeline regression');
+ p.scenes[0].panels.push(makePanel('Panel 2'));
+ p.scenes[0].panels.forEach(panel=>panel.duration=86400);
+ await page.locator('input[type=file]').first().setInputFiles({name:'n3b.issb',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(p))});
+ await page.getByRole('button',{name:'Timeline',exact:true}).click();
+ const ruler=page.getByRole('slider',{name:'Timeline playhead',exact:true});
+ const input=page.getByRole('textbox',{name:'Current playhead timecode'});
+ const frame=async()=>Number(await ruler.getAttribute('aria-valuenow'));
+ const seek=async value=>{await input.fill(value);await input.press('Enter');};
+ await seek('01:02:03');assert.equal(await frame(),1491);
+ await seek('00:60:00');assert.equal(await frame(),1491);assert.equal(await input.getAttribute('aria-invalid'),'true');
+ await input.press('Escape');assert.equal(await input.inputValue(),'01:02:03');
+ await seek('999:00:00');assert.equal(await frame(),172799);
+ await seek('00:00:00');assert.equal(await frame(),0);
+ await seek('30:00:00');assert.equal(await frame(),43200);
+ const width=()=>page.locator('.timeline-timebody').evaluate(el=>el.getBoundingClientRect().width);
+ const before=await width();
+ await page.getByRole('button',{name:'Timeline zoom out',exact:true}).click();
+ assert(await width()<before);assert.equal(await frame(),43200);
+ const slider=page.getByRole('slider',{name:'Timeline zoom',exact:true});
+ await slider.fill(await slider.getAttribute('max'));assert.equal(await frame(),43200);
+ await page.getByRole('button',{name:'Fit timeline',exact:true}).click();
+ const viewport=await page.locator('.timeline-scroll').evaluate(el=>el.clientWidth);
+ assert(await width()<=viewport+1,'long timeline fits viewport');
+ assert.equal(await frame(),43200);
+ await ruler.focus();await ruler.press('ArrowRight');assert.equal(await frame(),43201);
+ await ruler.press('Shift+ArrowRight');assert.equal(await frame(),43225);
+ await ruler.press('Home');assert.equal(await frame(),0);
+ await ruler.press('End');assert.equal(await frame(),172799);
+ assert.deepEqual(errors,[]);
+ console.log('PASS N3B: timecode, zoom, long Fit, frame navigation and runtime errors');
+}finally{await browser?.close();server?.kill();}
