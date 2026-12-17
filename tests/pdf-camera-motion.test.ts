@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makePanel, makeProject } from '../src/model.ts';
 import { enableSequentialCameraStorage, enableSequentialPanelAnimation, setSequentialCameraOut, setSequentialIntermediateKey, resolveCompatibleCamera, defaultCamera } from '../src/sequential-camera.ts';
-import { pdfPanelCameraMotion, pdfPanelStartPose } from '../src/pdf-camera-motion.ts';
+import { pdfPanelCameraMotion, pdfPanelStartPose, pdfCameraPresentation } from '../src/pdf-camera-motion.ts';
 
 const moved={x:1350,y:750,zoom:2.1,rotation:19};
 
@@ -74,6 +74,29 @@ test('CM.2 camera framing and artwork modes remain dispatched by PDF renderer',a
  const source=await readFile(new URL('../src/pdf-export.ts',import.meta.url),'utf8');
  assert.match(source,/s\.imageMode==='camera'\?pdfPanelStartPose/);
  assert.match(source,/const motion=pdfPanelCameraMotion/);
- assert.match(source,/if\(!motion\.moving\)return canvas/);
+ assert.match(source,/if\(presentation==='default'\)return canvas/);
  assert.doesNotMatch(source,/!entry\.scene\.camera\.length/);
+});
+
+test('CM.2-R2 default, inherited and animated presentation follow effective camera',()=>{
+ let p=sequentialFixture(),s=p.scenes[0],first=s.panels[0],second=s.panels[1];
+ assert.equal(pdfCameraPresentation(p,pdfPanelCameraMotion(p,s.id,first.id)),'default');
+ p=enableSequentialPanelAnimation(p,s.id,first.id);
+ p=setSequentialCameraOut(p,s.id,first.id,moved);
+ assert.equal(pdfCameraPresentation(p,pdfPanelCameraMotion(p,s.id,first.id)),'animated');
+ assert.equal(pdfCameraPresentation(p,pdfPanelCameraMotion(p,s.id,second.id)),'static');
+});
+test('CM.2-R2 every nondefault transform dimension produces a static frame',()=>{
+ const p=makeProject(),s=p.scenes[0],panel=s.panels[0],d=defaultCamera(p);
+ for(const pose of [{...d,x:d.x+1},{...d,y:d.y+1},{...d,zoom:1.2},{...d,rotation:10}]){
+  panel.staticCamera=pose;
+  assert.equal(pdfCameraPresentation(p,pdfPanelCameraMotion(p,s.id,panel.id)),'static');
+ }
+});
+test('CM.2-R2 return-to-IN motion retains animated presentation',()=>{
+ let p=sequentialFixture(),s=p.scenes[0],panel=s.panels[0];
+ p=enableSequentialPanelAnimation(p,s.id,panel.id);
+ p=setSequentialIntermediateKey(p,s.id,panel.id,40,moved);
+ p=setSequentialCameraOut(p,s.id,panel.id,defaultCamera(p));
+ assert.equal(pdfCameraPresentation(p,pdfPanelCameraMotion(p,s.id,panel.id)),'animated');
 });
