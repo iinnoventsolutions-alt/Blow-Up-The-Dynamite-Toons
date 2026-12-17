@@ -5,7 +5,7 @@ import {recordPerformance,diagnosticsEnabled} from './performance-diagnostics';
 import { changedBitmapIds } from './bitmap-commit';
 import OnionSkin from './OnionSkin';
 import type { OnionSettings } from './onion';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent } from 'react';
 import CameraOverlay from './CameraOverlay';
 import SequentialCameraOutOverlay from './SequentialCameraOutOverlay';
@@ -42,7 +42,7 @@ export default function DrawingStage({onion,panel,project,layerId,tool,color,siz
  const extendedWidth=project.width*(1+2*drawingMargin),extendedHeight=project.height*(1+2*drawingMargin);
  const layer=panel.layers.find(l=>l.id===layerId),editable=canDraw(layer),effective=temporaryHand?'hand':tool;
  const working=()=>draft.current||latestPanel.current;
- useEffect(()=>{latestPanel.current=panel;},[panel]);
+ useLayoutEffect(()=>{latestPanel.current=panel;},[panel]);
  const select=(items:Selected[])=>{selectionRef.current=items;setSelected(items);selectedPoint.current=null;onSelection(items);};
  const redrawCount=useRef(0);
  const redraw=()=>{const profiling=diagnosticsEnabled(),started=profiling?performance.now():0;if(canvas.current)drawPanel(canvas.current,working(),project,{transparent:onion.enabled,live:live.current?{layerId,stroke:live.current}:undefined,drawingMargin});if(profiling){const elapsed=performance.now()-started;const first=redrawCount.current++===0;if(first||elapsed>=16)recordPerformance(first?'Canvas redraw: first render':'Canvas redraw: render >=16ms',elapsed);}if(gesture.current?.kind==='transform'||gesture.current?.kind==='point')setTick(n=>n+1);};
@@ -68,6 +68,7 @@ export default function DrawingStage({onion,panel,project,layerId,tool,color,siz
     else layers.push(l);
    }
    if(profiling)recordPerformance('Drawing commit: layer preparation',performance.now()-layersAt);
+   if(!mounted.current||latestPanel.current!==previousPanel){draft.current=null;redraw();return;}
    const selectionAt=mark();
    const keep=selectionRef.current.filter(item=>layers.some(l=>l.id===item.layerId&&l.kind!=='bitmap'&&l.strokes.some(s=>s.id===item.id)));
    const pt=selectedPoint.current;
@@ -108,15 +109,15 @@ export default function DrawingStage({onion,panel,project,layerId,tool,color,siz
   }).catch(e=>{if(active)onError(e.message);});
   return()=>{active=false;cancelAnimationFrame(frame.current);frame.current=0;};
  },[panel,project.width,project.height,onion.enabled]);
- useEffect(()=>{selectionEpoch.current++;const eligible=new Set(eligibleLayers(panel,layerId,options.selectionScope).map(l=>l.id));select(selectionRef.current.filter(s=>eligible.has(s.layerId)&&panel.layers.find(l=>l.id===s.layerId)?.strokes.some(p=>p.id===s.id)));},[options.selectionScope,panel.layers.map(l=>`${l.id}:${l.visible}:${l.locked}`).join('|')]);
+ useLayoutEffect(()=>{cancel();const eligible=new Set(eligibleLayers(panel,layerId,options.selectionScope).map(l=>l.id));select(selectionRef.current.filter(s=>eligible.has(s.layerId)&&panel.layers.find(l=>l.id===s.layerId)?.strokes.some(p=>p.id===s.id)));},[panel.id,layerId,options.selectionScope,panel.layers.map(l=>`${l.id}:${l.visible}:${l.locked}`).join('|')]);
  useEffect(()=>{selectionEpoch.current++;if(['brush','pencil','eraser','bucket','shape','picker','hand','rotate-view','camera'].includes(tool)){const hadDraft=!!draft.current;draft.current=null;if(selectionRef.current.length)select([]);if(hadDraft)schedule();}},[tool]);
  const selectedArtwork=()=>{const s=selectionRef.current[0];return s?working().layers.find(l=>l.id===s.layerId)?.strokes.find(p=>p.id===s.id):undefined;};
- const applyCommand=(op:string)=>{selectionEpoch.current++;
+ const applyCommand=(op:string)=>{const epoch=++selectionEpoch.current;
   if(op==='clear'){draft.current=null;select([]);redraw();return;}
   if(op==='select-all'){
    // Existing bitmap selection extracts pixels into a disposable draft; preserve that
    // contract for Select All rather than treating the bitmap background as absent.
-   const base=working();
+   const committed=latestPanel.current,base=working();
    const eligible=eligibleLayers(base,layerId,options.selectionScope);
    const vectors=eligible.filter(l=>l.kind!=='bitmap').flatMap(l=>l.strokes.filter(s=>s.tool!=='eraser').map(s=>({layerId:l.id,id:s.id})));
    if(!eligible.some(l=>l.kind==='bitmap'&&(!!l.image||l.strokes.length>0))){select(vectors);return;}
@@ -125,7 +126,7 @@ export default function DrawingStage({onion,panel,project,layerId,tool,color,siz
     try{
      const polygon:Point[]=[[-1,-1,1],[project.width+1,-1,1],[project.width+1,project.height+1,1],[-1,project.height+1,1]];
      const raster=await rasterSelection(base,polygon);
-     if(!mounted.current||latestPanel.current.id!==base.id)return;
+     if(!mounted.current||epoch!==selectionEpoch.current||latestPanel.current!==committed)return;
      draft.current=raster.next;
      select([...vectors,...raster.items]);
      redraw();
