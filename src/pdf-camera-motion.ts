@@ -1,5 +1,5 @@
 import type { Project } from './model.ts';
-import { resolveCompatibleCamera, type CameraPose } from './sequential-camera.ts';
+import { resolveCompatibleCamera, defaultCamera, type CameraPose } from './sequential-camera.ts';
 
 export type PdfPanelCameraMotion = {
   frames: number[];
@@ -38,4 +38,10 @@ export function pdfPanelCameraMotion(project: Project, sceneId: string, panelId:
     ||Math.abs(p.zoom-first.zoom)>1e-7
     ||Math.abs(p.rotation-first.rotation)>1e-7);
   return {frames,poses,moving};
+}
+
+export function pdfCameraPresentation(project:Project,motion:PdfPanelCameraMotion):'default'|'static'|'animated' {
+ if(motion.moving)return 'animated';
+ const p=motion.poses[0],d=defaultCamera(project);
+ return Math.abs(p.x-d.x)>1e-7||Math.abs(p.y-d.y)>1e-7||Math.abs(p.zoom-d.zoom)>1e-7||Math.abs(p.rotation-d.rotation)>1e-7?'static':'default';
 }
