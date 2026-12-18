@@ -34,6 +34,7 @@ const exportProjects = createTrustedProjectRegistry({inspectProject(project) {
 const pagePath = path.join(__dirname, '../dist/index.html');
 const pageURL = pathToFileURL(pagePath).href;
 const dataPath = (name) => path.join(app.getPath('userData'), name);
+const exportDestinations=require('./export-destinations.cjs').createExportDestinations({filePath:dataPath('export-destination.json')});
 function trusted(event) { assertTrustedSender(event, win, pageURL, windowIsUsable); }
 function handle(channel, fn) { ipcMain.handle(channel, async (event, ...args) => { trusted(event); try { return { ok: true, value: await fn(...args) }; } catch (error) { return { ok: false, error: error.message || 'Operation failed.' }; } }); }
 const queued = (fn) => { const result = saveQueue.then(fn); saveQueue = result.catch(() => {}); return result; };
@@ -63,7 +64,7 @@ app.whenReady().then(async () => {
     if (result.canceled) return null;
     return queued(() => openPath(result.filePaths[0]));
   });
-  handle('export:pdf', (data, name, openAfter) => queued(() => require('./pdf-export.cjs').exportPdf(data, name, openAfter, { dialog, shell, win })));
+  handle('export:pdf', (data, name, openAfter) => queued(() => require('./pdf-export.cjs').exportPdf(data, name, openAfter, { dialog, shell, win, exportDestinations })));
   handle('project:new', () => queued(async () => { currentPath = null; exportProjects.clear(); }));
   handle('project:save', (text, saveAs) => queued(async () => {
     const { parseProject } = await import('../src/project-format.js'); const project = parseProject(text);
@@ -218,7 +219,7 @@ app.whenReady().then(async () => {
     const guardedProductionAuthorized = app.isPackaged && formatPolicy.capabilities.mp4 && formatPolicy.capabilities.mov;
     const exportOptIn = app.isPackaged ? guardedProductionAuthorized : testExportOptIn;
     const isolatedExportRuntime = legacyExportOptIn
-      ? createIsolatedElectronExportHarness({ipcMain, window: thisWindow, pageURL, windowIsUsable, registry: exportProjects, resourcesPath: process.resourcesPath, dialog, formatPolicy:legacyFormatPolicy, enabled: true})
+      ? createIsolatedElectronExportHarness({ipcMain, window: thisWindow, pageURL, windowIsUsable, registry: exportProjects, resourcesPath: process.resourcesPath, dialog, exportDestinations, formatPolicy:legacyFormatPolicy, enabled: true})
       : createIsolatedExportRuntime({ipcMain, window: thisWindow, pageURL, windowIsUsable});
     // Separate opt-in for the guarded route; legacy developer WebM remains independent.
     const guardedRequested = guardedRouteRequested({isPackaged:app.isPackaged,platform:process.platform,testExportOptIn,env:process.env});
@@ -226,7 +227,7 @@ app.whenReady().then(async () => {
     const lifecycle=createGuardedDocumentLifecycle({
       window:thisWindow,recovery:guardedRecovery,
       createRuntime:live=>createGuardedWindowExport({ipcMain,window:thisWindow,pageURL,windowIsUsable:w=>live()&&windowIsUsable(w),isPackaged:app.isPackaged,platform:process.platform,developmentOptIn:guardedRequested,productionAuthorized:guardedProductionAuthorized,capabilities:formatPolicy.capabilities,resourcesPath:process.resourcesPath}),
-      createPreparation:(runtime,live)=>createGuardedPreparation({runtime,dialog,window:thisWindow,authenticate:event=>assertTrustedSender(event,thisWindow,pageURL,w=>live()&&windowIsUsable(w))}),
+      createPreparation:(runtime,live)=>createGuardedPreparation({runtime,dialog,exportDestinations,window:thisWindow,authenticate:event=>assertTrustedSender(event,thisWindow,pageURL,w=>live()&&windowIsUsable(w))}),
       onBinding:binding=>{if(win===thisWindow)guardedPreparation=binding;},
       onError:error=>console.error('[Guarded export] Document lifecycle failed:',error?.name??'Error')
     });
