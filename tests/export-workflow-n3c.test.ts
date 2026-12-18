@@ -116,15 +116,29 @@ test('legacy exclusive publication leaves existing file unchanged and remembers 
   await fs.unlink(destination);assert.equal(await save(),destination);assert.deepEqual(remembered,[destination]);
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
-test('PDF remembers successful confirmed path; wrong suffix cannot redirect after confirmation',async()=>{
+test('PDF remembers only confirmed paths; suffix correction requires a second confirmation',async()=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'n3c-pdf-'));
  try{
-  const remembered:string[]=[];let filePath=path.join(root,'wrong'),canceled=false;
-  const inputs={win:{},shell:{openPath:async()=>''},dialog:{showSaveDialog:async()=>({canceled,filePath})},
+  const remembered:string[]=[];let filePath=path.join(root,'wrong'),canceled=false, cancelCorrection=false, confirmCorrection=false;
+  const requests:string[]=[];
+  const inputs={win:{},shell:{openPath:async()=>''},dialog:{showSaveDialog:async(_:unknown,options:{defaultPath:string,title?:string})=>{
+   requests.push(options.defaultPath);
+   const correction=options.title==='Confirm PDF destination';
+   return {canceled:canceled||(cancelCorrection&&correction),filePath:confirmCorrection&&correction?options.defaultPath:filePath};
+  }},
    exportDestinations:{suggest:async(n:string)=>path.join(root,n),remember:async(p:string)=>{remembered.push(p);}}};
   const bytes=Uint8Array.from(Buffer.from('%PDF-1.7\n%%EOF')).buffer;
   await assert.rejects(pdfModule.exportPdf(bytes,'custom.pdf',false,inputs),/extension/);
   await assert.rejects(fs.stat(filePath+'.pdf'));assert.deepEqual(remembered,[]);
+  assert.equal(requests.at(-1),filePath+'.pdf');
+  await fs.writeFile(filePath+'.pdf','existing PDF');
+  cancelCorrection=true;
+  assert.equal(await pdfModule.exportPdf(bytes,'custom.pdf',false,inputs),null);
+  assert.equal(await fs.readFile(filePath+'.pdf','utf8'),'existing PDF');assert.deepEqual(remembered,[]);
+  cancelCorrection=false;confirmCorrection=true;
+  assert.deepEqual(await pdfModule.exportPdf(bytes,'custom.pdf',false,inputs),{name:'wrong.pdf'});
+  assert.match(await fs.readFile(filePath+'.pdf','utf8'),/^%PDF-/);
+  assert.deepEqual(remembered,[filePath+'.pdf']);remembered.length=0;
   canceled=true;assert.equal(await pdfModule.exportPdf(bytes,'custom.pdf',false,inputs),null);assert.deepEqual(remembered,[]);
   filePath=path.join(root,'custom.pdf');canceled=false;
   assert.deepEqual(await pdfModule.exportPdf(bytes,'custom.pdf',false,inputs),{name:'custom.pdf'});
