@@ -43,7 +43,8 @@
         "role": "Editor"
       }
     ],
-    "afterPack": "./scripts/production-ffmpeg-afterpack.cjs"
+    "afterPack": "./scripts/production-ffmpeg-afterpack.cjs",
+    "buildVersion": "102"
   },
   "dependencies": {
     "jspdf": "^4.2.1",

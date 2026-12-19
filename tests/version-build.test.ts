@@ -35,6 +35,7 @@ test('BN.1 metadata is synchronized', () => {
   assert.equal(m.buildTimezone, undefined);
   assert.deepEqual(p.issb, {version:m.version, build:m.build, buildFormat:'integer'});
   assert.equal(p.version, m.version);
+  assert.equal(p.build.buildVersion, m.build);
   assert.equal(l.version, m.version);
   assert.equal(l.packages[''].version, m.version);
 });
@@ -49,7 +50,7 @@ test('BN.1 explicit build, increment, version update and dependency preservation
   }
   const next = read(root,'src/build-info.json');
   assert.equal(next.build,String(n+2));
-  const expectedPackage = {...p,version:next.version,issb:{version:next.version,build:next.build,buildFormat:'integer'}};
+  const expectedPackage = {...p,version:next.version,issb:{version:next.version,build:next.build,buildFormat:'integer'},build:{...p.build,buildVersion:next.build}};
   l.version=next.version; l.packages[''].version=next.version;
   assert.deepEqual(read(root,'package.json'),expectedPackage);
   assert.deepEqual(read(root,'package-lock.json'),l);

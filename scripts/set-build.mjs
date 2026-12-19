@@ -24,6 +24,7 @@ for (let i = 0; i < args.length; i++) {
 if ((build === undefined) === !increment) throw new Error(usage);
 if (!validVersion(metadata.version) || !validBuild(metadata.build) || metadata.buildFormat !== 'integer') throw new Error('Invalid current build metadata.');
 if (pkg.version !== metadata.version || pkg.issb?.version !== metadata.version || pkg.issb?.build !== metadata.build || pkg.issb?.buildFormat !== metadata.buildFormat || lock.version !== metadata.version || lock.packages?.['']?.version !== metadata.version) throw new Error('Current metadata is not synchronized.');
+if (pkg.build?.buildVersion !== metadata.build) throw new Error('Native bundle build metadata is not synchronized.');
 const nextVersion = version ?? metadata.version;
 if (!validVersion(nextVersion)) throw new Error('Version must be a semantic version X.Y.Z.');
 const a = metadata.version.split('.').map(BigInt), b = nextVersion.split('.').map(BigInt);
@@ -38,6 +39,7 @@ metadata.version = nextVersion;
 metadata.build = nextBuild;
 pkg.version = nextVersion;
 pkg.issb = {version: nextVersion, build: nextBuild, buildFormat: metadata.buildFormat};
+pkg.build.buildVersion = nextBuild;
 lock.version = nextVersion;
 lock.packages[''].version = nextVersion;
 for (const [p, value] of [[metadataPath, metadata], [packagePath, pkg], [lockPath, lock]]) fs.writeFileSync(p, JSON.stringify(value, null, 2) + '\n');
