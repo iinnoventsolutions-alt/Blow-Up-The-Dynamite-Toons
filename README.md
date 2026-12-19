@@ -1,3 +1,14 @@
+# IInnovent Professional Storyboard — Version 1.5.27 · Build 102
+
+**Status:** Integrated release-candidate development; not approved for distribution.
+
+- [Current user guide](docs/V1.5.27-User-Guide.md) — workflows, shortcuts, project settings, exports, limits, and architecture-specific system requirements.
+- [Version 1.5.27 release-candidate notes](docs/V1.5.27-Release-Candidate-Notes.md) — accepted changes, platform evidence, build identity, packaging notices, and outstanding release gates.
+
+Use the built-in **Help Center & About** for offline, searchable guidance. The current guide supersedes earlier workflow and system-requirement descriptions where they differ. Historical milestone records below are preserved for provenance and are not current installation or distribution instructions.
+
+## Historical development records
+
 ## Version 1.5.27 — Development Foundation · Build 102
 
 BN.1 introduces independent positive integer build identifiers. Use `npm run set-build -- --increment` or `npm run set-build -- --build 103` to designate the next build; add `--version X.Y.Z` for a version change. Packaging does not increment the build. The timestamp procedure below is historical. This development candidate is not distribution clearance.
