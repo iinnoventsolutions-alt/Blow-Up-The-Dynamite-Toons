@@ -1,5 +1,5 @@
-export const SCHEMA_VERSION = 5;
-// Schema 4 remains supported without implicit camera conversion.
+export const SCHEMA_VERSION = 6;
+// Schemas 4 and 5 remain supported without implicit camera or eraser conversion.
 export const MAX_PROJECT_BYTES = 128 * 1024 * 1024;
 const fail = (message) => { throw new Error(message); };
 const record = (v) => v && typeof v === 'object' && !Array.isArray(v);
@@ -8,7 +8,7 @@ export function validateProject(value) {
   if (value.schemaVersion === 1) { value.schemaVersion = 2; for (const scene of value.scenes || []) for (const panel of scene.panels || []) for (const layer of panel.layers || []) layer.kind ||= layer.image ? 'bitmap' : 'vector'; }
   if (value.schemaVersion === 2) { value.schemaVersion = 3; value.transitions ||= []; }
   if (value.schemaVersion === 3) { value.schemaVersion = 4; value.audioAssets ||= []; value.audioTracks ||= []; }
-  if (value.schemaVersion !== 4 && value.schemaVersion !== SCHEMA_VERSION) fail('Unsupported project version. Your file has not been changed.');
+  if (value.schemaVersion !== 4 && value.schemaVersion !== 5 && value.schemaVersion !== SCHEMA_VERSION) fail('Unsupported project version. Your file has not been changed.');
   const ids = new Set();
   const id = (v) => { if (typeof v !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(v) || ids.has(v)) fail('Invalid or duplicate object ID.'); ids.add(v); };
   const str = (v, max = 10000) => { if (typeof v !== 'string' || v.length > max) fail('Invalid project text.'); };
@@ -37,6 +37,7 @@ export function validateProject(value) {
         if (layer.kind !== undefined && !['vector','bitmap'].includes(layer.kind)) fail('Invalid layer type.');
         num(layer.opacity, 0, 1); arr(layer.strokes, 0, 20000);
         if (layer.image !== undefined && (typeof layer.image !== 'string' || layer.image.length > 12 * 1024 * 1024 || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(layer.image))) fail('Invalid embedded image.');
+        const priorArtwork = new Set();
         for (const stroke of layer.strokes) {
           if (!record(stroke) || !['brush', 'pencil', 'eraser', 'shape', 'text', 'fill', 'image'].includes(stroke.tool)) fail('Invalid stroke.'); id(stroke.id); color(stroke.color); num(stroke.size, 0.1, 1000);
           arr(stroke.points, 1, 100000); points += stroke.points.length;
@@ -59,13 +60,39 @@ export function validateProject(value) {
           if(stroke.tool==='text'||stroke.tool==='image')arr(stroke.points,2,2);
           if(stroke.tool==='fill'&&!stroke.contours)fail('Fill needs contour geometry.');
           if(stroke.rotation!==undefined)num(stroke.rotation,-36000,36000);
+          if(stroke.eraseTargets!==undefined||stroke.eraseTransforms!==undefined){
+            if(value.schemaVersion!==6||stroke.tool!=='eraser'||layer.kind==='bitmap')fail('Scoped vector erasure requires project schema 6.');
+            const allowed=new Set();
+            if(stroke.eraseTargets!==undefined){
+              arr(stroke.eraseTargets,1,20000);
+              for(const target of stroke.eraseTargets){
+                if(typeof target!=='string'||!priorArtwork.has(target)||allowed.has(target))fail('Invalid eraser target.');
+                allowed.add(target);
+              }
+            }
+            if(stroke.eraseTransforms!==undefined){
+              arr(stroke.eraseTransforms,0,20000);
+              const seen=new Set();
+              for(const target of stroke.eraseTransforms){
+                if(!record(target)||typeof target.id!=='string'||seen.has(target.id)||!priorArtwork.has(target.id)||(stroke.eraseTargets&&!allowed.has(target.id)))fail('Invalid eraser transform target.');
+                seen.add(target.id);
+                arr(target.matrix,6,6);
+                // Finite, bounded affine coordinates; the original geometry still
+                // counts against the existing point, stroke and project limits.
+                for(const n of target.matrix)num(n,-1000000,1000000);
+                const [a,b,c,d]=target.matrix;
+                if(!Number.isFinite(a*d-b*c)||a*d-b*c<=0)fail('Invalid eraser transform.');
+              }
+            }
+          }
+          if(stroke.tool!=='eraser')priorArtwork.add(stroke.id);
           if(stroke.tool==='image' && (typeof stroke.source!=='string'||stroke.source.length>12*1024*1024||!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(stroke.source)))fail('Invalid embedded image.');
 
         }
       }
     }
     if (scene.sequentialCamera !== undefined) {
-      if (value.schemaVersion !== 5) fail('Sequential camera requires project schema 5.');
+      if (value.schemaVersion < 5) fail('Sequential camera requires project schema 5 or later.');
       const config = scene.sequentialCamera;
       if (!record(config) || config.version !== 1 || !record(config.panels)) fail('Invalid sequential camera configuration.');
       const pose = (p, relative = false) => {

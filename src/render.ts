@@ -1,8 +1,8 @@
-import { contourFromPoints, textFont } from './artwork';
+import { contourFromPoints, eraserApplies, eraserMatrix, identityEraseMatrix, textFont } from './artwork';
 import { panelImagesReady as imagesReady } from './image-readiness';
 import { cameraAt } from './model';
 import { cameraCorners, localPanelStart, type CameraPose } from './camera';
-import type { Layer, Panel, Project, Stroke, Scene } from './model';
+import type { EraserMatrix, Layer, Panel, Project, Stroke, Scene } from './model';
 const images = new Map<string, HTMLImageElement>();
 const pending = new Map<string, Promise<void>>();
 const scratchCanvases = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
@@ -34,9 +34,218 @@ export function paintStroke(ctx: CanvasRenderingContext2D, stroke: Stroke) {
 
  ctx.restore();
 }
-export function paintLayer(ctx:CanvasRenderingContext2D,layer:Layer,project:Project,live?:Stroke){
+function paintLayerImage(ctx:CanvasRenderingContext2D,layer:Layer,project:Project){
  if(layer.image&&images.has(layer.image)){const im=images.get(layer.image)!,scale=Math.min(project.width/im.width,project.height/im.height);ctx.drawImage(im,(project.width-im.width*scale)/2,(project.height-im.height*scale)/2,im.width*scale,im.height*scale);}
- for(const s of layer.strokes)paintStroke(ctx,s);if(live)paintStroke(ctx,live);
+}
+function paintErase(ctx:CanvasRenderingContext2D,stroke:Stroke,matrix:EraserMatrix){
+ ctx.save();ctx.transform(...matrix);paintStroke(ctx,stroke);ctx.restore();
+}
+type MaskRef={stroke:Stroke;matrix:EraserMatrix;key:string};
+type ScopedPaint={kind:'open';mask:MaskRef;own:boolean}|{kind:'close'}|{kind:'art';stroke?:Stroke};
+type PaintGroup={mask?:MaskRef;hasPaint:boolean;own:boolean};
+type PaintItem={stroke?:Stroke;masks?:MaskRef[];count:number};
+
+/** Preserve chronological compositing: consecutive artwork with a common
+ * outer erasure is composited together BEFORE that cut is applied. Merely
+ * applying the same translucent eraser to each stroke independently changes
+ * the overlap's alpha. A transformed owner splits its run; unrelated art
+ * retains the original coordinates and ordering. */
+function scopedPaintPlan(layer:Layer){
+ const global:{index:number;mask:MaskRef}[]=[],special=new Map<string,{index:number;mask:MaskRef}[]>();
+ const add=(id:string,index:number,stroke:Stroke,matrix:EraserMatrix)=>{
+  const entry={index,mask:{stroke,matrix,key:stroke.id+':'+matrix.join(',')}};
+  const list=special.get(id);if(list)list.push(entry);else special.set(id,[entry]);
+ };
+ // Default chains share one immutable reverse-chronological list. Only
+ // explicitly scoped or transformed objects need a separate merged chain.
+ for(let index=layer.strokes.length-1;index>=0;index--){
+  const stroke=layer.strokes[index];if(stroke.tool!=='eraser')continue;
+  const transformed=new Map((stroke.eraseTransforms??[]).map(t=>[t.id,t.matrix]));
+  if(stroke.eraseTargets){
+   for(const id of stroke.eraseTargets)add(id,index,stroke,transformed.get(id)??identityEraseMatrix());
+  }else{
+   const matrix=identityEraseMatrix();global.push({index,mask:{stroke,matrix,key:stroke.id+':'+matrix.join(',')}});
+   for(const [id,matrix] of transformed)add(id,index,stroke,matrix);
+  }
+ }
+ let globalCount=global.length,previousDefault=false;
+ const plan:ScopedPaint[]=[],items:PaintItem[]=[],groups:PaintGroup[]=[{hasPaint:false,own:false}];
+ const opened=new Map<string,MaskRef>(),split=new Map<string,MaskRef>();
+ let owned=0,maxOwned=0;
+ function close(){
+  const group=groups.pop()!;if(group.own)owned--;
+  groups.at(-1)!.hasPaint=true;plan.push({kind:'close'});
+ }
+ function art(index:number,stroke?:Stroke){
+  while(globalCount&&global[globalCount-1].index<=index)globalCount--;
+  const own=stroke?special.get(stroke.id):undefined;
+  let masks:MaskRef[]|undefined;
+  if(own){
+   masks=[];let g=0,o=0;
+   while(g<globalCount||o<own.length){
+    const shared=global[g],specific=own[o];
+    if(specific&&(g>=globalCount||specific.index>=shared.index)){
+     masks.push(specific.mask);o++;
+     if(g<globalCount&&specific.index===shared.index)g++;
+    }else{masks.push(shared.mask);g++;}
+   }
+  }
+  const count=masks?.length??globalCount;
+  const maskAt=(i:number)=>masks?masks[i]:global[i].mask;
+  let shared=0;
+  if(!own&&previousDefault)shared=Math.min(count,groups.length-1);
+  else while(shared<count&&shared+1<groups.length&&groups[shared+1].mask?.key===maskAt(shared).key)shared++;
+  while(groups.length>shared+1)close();
+  for(let i=shared;i<count;i++){
+   const mask=maskAt(i),isolated=groups.at(-1)!.hasPaint;
+   groups.push({mask,own:isolated,hasPaint:false});plan.push({kind:'open',mask,own:isolated});
+   if(opened.has(mask.key))split.set(mask.key,mask);else opened.set(mask.key,mask);
+   if(isolated)maxOwned=Math.max(maxOwned,++owned);
+  }
+  previousDefault=!own;
+  plan.push({kind:'art',stroke});items.push({stroke,masks,count});groups.at(-1)!.hasPaint=true;
+ }
+ if(layer.image)art(-1);
+ layer.strokes.forEach((stroke,index)=>{if(stroke.tool!=='eraser')art(index,stroke);});
+ while(groups.length>1)close();
+ return {plan,maxOwned,items,global:global.map(entry=>entry.mask),split:[...split.values()],maskCount:opened.size};
+}
+function compositeCanvas(ctx:CanvasRenderingContext2D,canvas:HTMLCanvasElement,x=0,y=0){
+ ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';ctx.drawImage(canvas,x,y);ctx.restore();
+}
+/** A bounded set of reusable group surfaces; tiles are used only for unusually
+ * deep groups to avoid allocating a full viewport per nested mask. Every tile
+ * retains the identical project-to-device transform and mask order. */
+function paintScopedLayer(ctx:CanvasRenderingContext2D,layer:Layer,project:Project){
+ const layout=scopedPaintPlan(layer),{plan,maxOwned}=layout,w=ctx.canvas.width,h=ctx.canvas.height,base=ctx.getTransform();
+ const budget=16777216;
+ const tiled=maxOwned*w*h>budget;
+ const side=tiled?Math.max(1,Math.floor(Math.sqrt(budget/(maxOwned+1)))):Math.max(w,h);
+ const free:HTMLCanvasElement[]=[];
+ function surface(width:number,height:number,x:number,y:number){
+  const c=free.pop()??document.createElement('canvas');
+  if(c.width!==width||c.height!==height){c.width=width;c.height=height;}
+  const t=c.getContext('2d')!;t.setTransform(1,0,0,1,0,0);t.clearRect(0,0,width,height);
+  t.setTransform(base.a,base.b,base.c,base.d,base.e-x,base.f-y);return t;
+ }
+ for(let y=0;y<h;y+=side)for(let x=0;x<w;x+=side){
+  const width=Math.min(side,w-x),height=Math.min(side,h-y);
+  const root=tiled?surface(width,height,x,y):ctx;
+  const stack:{ctx:CanvasRenderingContext2D;mask?:MaskRef;own:boolean}[]=[{ctx:root,own:false}];
+  for(const op of plan){
+   const current=stack.at(-1)!;
+   if(op.kind==='art'){if(op.stroke)paintStroke(current.ctx,op.stroke);else paintLayerImage(current.ctx,layer,project);}
+   else if(op.kind==='open')stack.push({ctx:op.own?surface(width,height,x,y):current.ctx,mask:op.mask,own:op.own});
+   else {
+    const group=stack.pop()!;paintErase(group.ctx,group.mask!.stroke,group.mask!.matrix);
+    if(group.own){compositeCanvas(stack.at(-1)!.ctx,group.ctx.canvas);free.push(group.ctx.canvas);}
+   }
+  }
+  if(tiled){compositeCanvas(ctx,root.canvas,x,y);free.push(root.canvas);}
+ }
+ if(layout.split.length)repairTransparentGaps(ctx,layer,project,layout);
+}
+/** A moved object can split a shared translucent cut into two ordered runs.
+ * When that intermediate object contributes no pixel, the original shared cut
+ * must still apply once to the remaining overlapping art. The usual Canvas
+ * painter stays the fast path; repair only partial-alpha pixels of split masks,
+ * using bounded tiles and the original order of nontransparent contributions. */
+function repairTransparentGaps(ctx:CanvasRenderingContext2D,layer:Layer,project:Project,
+ layout:ReturnType<typeof scopedPaintPlan>){
+ const {items,global,split,maskCount}=layout,base=ctx.getTransform(),w=ctx.canvas.width,h=ctx.canvas.height;
+ // Keep cached per-tile RGBA and mask samples within a bounded working set.
+ const side=Math.max(1,Math.min(64,Math.floor(Math.sqrt(4194304/Math.max(1,4*items.length+maskCount)))));
+ const canvas=document.createElement('canvas'),t=canvas.getContext('2d',{willReadFrequently:true})!;
+ const shared=new Set(split.map(mask=>mask.key));
+ const extent=split.map(mask=>{
+  const [a,b,c,d,e,f]=mask.matrix,pad=mask.stroke.size*5;
+  let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+  for(const path of mask.stroke.contours??[mask.stroke.points])for(const point of path){
+   for(const dx of [-pad,pad])for(const dy of [-pad,pad]){
+    const x=point[0]+dx,y=point[1]+dy,px=a*x+c*y+e,py=b*x+d*y+f;
+    const u=base.a*px+base.c*py+base.e,v=base.b*px+base.d*py+base.f;
+    x0=Math.min(x0,u);y0=Math.min(y0,v);x1=Math.max(x1,u);y1=Math.max(y1,v);
+   }
+  }
+  return {x0:x0-2,y0:y0-2,x1:x1+2,y1:y1+2,mask};
+ });
+ const touches=(r:typeof extent[number],x:number,y:number,tw:number,th:number)=>r.x0<x+tw&&r.x1>x&&r.y0<y+th&&r.y1>y;
+ for(let y=0;y<h;y+=side)for(let x=0;x<w;x+=side){
+  const tw=Math.min(side,w-x),th=Math.min(side,h-y),relevant=extent.filter(r=>touches(r,x,y,tw,th));
+  if(!relevant.length)continue;
+  if(canvas.width!==tw||canvas.height!==th){canvas.width=tw;canvas.height=th;}
+  const position=()=>t.setTransform(base.a,base.b,base.c,base.d,base.e-x,base.f-y);
+  const reset=()=>{t.setTransform(1,0,0,1,0,0);t.clearRect(0,0,tw,th);};
+  const masks=new Map<string,Uint8Array>();
+  const maskPixels=(mask:MaskRef)=>{
+   const cached=masks.get(mask.key);if(cached)return cached;
+   reset();t.fillStyle='#ffffff';t.fillRect(0,0,tw,th);position();paintErase(t,mask.stroke,mask.matrix);
+   const rgba=t.getImageData(0,0,tw,th).data,alpha=new Uint8Array(tw*th);
+   for(let i=0;i<alpha.length;i++)alpha[i]=rgba[i*4+3];masks.set(mask.key,alpha);return alpha;
+  };
+  const candidates=new Uint8Array(tw*th);
+  for(const {mask} of relevant){const values=maskPixels(mask);for(let i=0;i<values.length;i++)if(values[i]>0&&values[i]<255)candidates[i]=1;}
+  if(!candidates.some(Boolean))continue;
+  const samples=items.map(item=>{
+   reset();position();if(item.stroke)paintStroke(t,item.stroke);else paintLayerImage(t,layer,project);
+   return t.getImageData(0,0,tw,th).data;
+  });
+  const output=ctx.getImageData(x,y,tw,th);let changed=false;
+  type Pixel={mask?:MaskRef;rgba:[number,number,number,number]};
+  function over(dst:Pixel['rgba'],src:Pixel['rgba']){
+   const left=1-src[3];for(let k=0;k<4;k++)dst[k]=src[k]+dst[k]*left;
+  }
+  for(let i=0;i<candidates.length;i++){
+   if(!candidates[i])continue;
+   const stack:Pixel[]=[{rgba:[0,0,0,0]}];let previous=-1,repair=false;
+   const close=()=>{const frame=stack.pop()!,cut=maskPixels(frame.mask!)[i]/255;
+    for(let k=0;k<4;k++)frame.rgba[k]*=cut;over(stack.at(-1)!.rgba,frame.rgba);
+   };
+   for(let j=0;j<items.length;j++){
+    const rgba=samples[j],alpha=rgba[4*i+3]/255;if(!alpha)continue;
+    const item=items[j],chain=item.masks??global;let same=0;
+    while(same<item.count&&same+1<stack.length&&stack[same+1].mask?.key===chain[same].key){
+     if(previous>=0&&j>previous+1&&shared.has(chain[same].key))repair=true;
+     same++;
+    }
+    while(stack.length>same+1)close();
+    for(let k=same;k<item.count;k++)stack.push({mask:chain[k],rgba:[0,0,0,0]});
+    over(stack.at(-1)!.rgba,[rgba[4*i]/255*alpha,rgba[4*i+1]/255*alpha,rgba[4*i+2]/255*alpha,alpha]);
+    previous=j;
+   }
+   if(!repair)continue;
+   while(stack.length>1)close();
+   const [r,g,b,a]=stack[0].rgba;
+   output.data.set(a?[Math.round(r/a*255),Math.round(g/a*255),Math.round(b/a*255),Math.round(a*255)]:[0,0,0,0],4*i);
+   changed=true;
+  }
+  if(changed)ctx.putImageData(output,x,y);
+ }
+}
+
+export function paintLayer(ctx:CanvasRenderingContext2D,layer:Layer,project:Project,live?:Stroke){
+ if(layer.strokes.some(s=>s.tool==='eraser'&&(s.eraseTargets!==undefined||!!s.eraseTransforms?.length)))paintScopedLayer(ctx,layer,project);
+ else {
+  // Historical files (and new erasures without differing transforms) use
+  // the exact accepted painter, preserving old opacity and texture results.
+  paintLayerImage(ctx,layer,project);for(const s of layer.strokes)paintStroke(ctx,s);
+ }
+ if(live)paintStroke(ctx,live);
+}
+
+/** Keep ordinary geometric hit tests, but do not select a fully erased point.
+ * The actual canvas mask is sampled, preserving pressure, caps and texture. */
+let hitMaskCanvas:HTMLCanvasElement|undefined;
+export function erasedAt(layer:Layer,stroke:Stroke,x:number,y:number):boolean{
+ const index=layer.strokes.indexOf(stroke);
+ if(index<0)return false;
+ const masks=layer.strokes.slice(index+1).filter(s=>eraserApplies(s,stroke.id));
+ if(!masks.length)return false;
+ hitMaskCanvas??=document.createElement('canvas');hitMaskCanvas.width=hitMaskCanvas.height=1;
+ const t=hitMaskCanvas.getContext('2d',{willReadFrequently:true})!;
+ t.fillStyle='#ffffff';t.fillRect(0,0,1,1);t.translate(.5-x,.5-y);
+ for(const mask of masks)paintErase(t,mask,eraserMatrix(mask,stroke.id));
+ return t.getImageData(0,0,1,1).data[3]===0;
 }
 export function layerCanvas(layer:Layer,project:Project,width=project.width){const canvas=document.createElement('canvas');canvas.width=width;canvas.height=Math.max(1,Math.round(width*project.height/project.width));const ctx=canvas.getContext('2d')!;ctx.scale(width/project.width,canvas.height/project.height);paintLayer(ctx,layer,project);return canvas;}
 export async function flattenLayer(layer:Layer,project:Project):Promise<Layer>{await preloadImages({layers:[layer]} as Panel);if(project.width*project.height>16777216)throw new Error('Bitmap editing supports up to 16 megapixels. Use a smaller project or a Vector layer.');const canvas=layerCanvas(layer,project);return {...layer,kind:'bitmap',image:canvas.toDataURL('image/png'),strokes:[]};}

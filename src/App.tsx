@@ -215,7 +215,7 @@ export default function App() {
   const cameraStructureNoticeShown = useRef(false);
   const transitionNotice=(before:Project,after:Project)=>{const structural=allPanels(before).map(e=>e.panel.id).join(',')!==allPanels(after).map(e=>e.panel.id).join(',');const removed=before.transitions.filter(t=>!after.transitions.some(n=>n.id===t.id));if(structural&&!removed.length&&before.scenes.some(s=>s.camera.length)&&!cameraStructureNoticeShown.current){cameraStructureNoticeShown.current=true;report('Camera motion stays with each panel; boundary keys may be added. Audio stays at absolute project times. Undo restores the edit.');}if(structural&&removed.length)report(`${removed.length} transition(s) removed because their panels are no longer adjacent. Undo restores them.`);else if(before.transitions.some(t=>after.transitions.some(n=>n.id===t.id&&n.duration<t.duration)&&findPanel(before,t.fromId)?.panel.duration!==findPanel(after,t.fromId)?.panel.duration)||(!structural&&removed.length&&removed.some(t=>findPanel(after,t.fromId)?.panel.duration===1)))report('Transition duration adjusted to fit the shortened panel; a one-frame panel cannot contain a transition. Undo restores it.');};
   const edit = (fn: (draft: Project) => void, prepared?: (project: Project) => Project) => { setPlaying(false); try {
-    const h=historyRef.current;if(!h)return;
+    const h=historyRef.current;if(!h)return false;
     const profiling=diagnosticsEnabled(),started=profiling?performance.now():0;
     const beforeText=projectText(h.present);
     const cloneAt=profiling?performance.now():0;
@@ -224,13 +224,14 @@ export default function App() {
     const serializedAt=profiling?performance.now():0;
     const nextText=projectText(proposed,!!prepared);
     if(profiling)recordPerformance('Artwork commit: serialize',performance.now()-serializedAt);
-    if(beforeText===nextText)return;
+    if(beforeText===nextText)return true;
     const historyAt=profiling?performance.now():0;
     const next=commitChanged(h,proposed,preferences.undoLevels);
     transitionNotice(h.present,next.present);
     historyRef.current=next;latest.current=next.present;setHistory(next);
     if(profiling){recordPerformance('Artwork commit: history and state enqueue',performance.now()-historyAt);recordPerformance('Artwork commit: state/history setup',performance.now()-started);}
-  }catch(e){report((e as Error).message);} };
+    return true;
+  }catch(e){report((e as Error).message);return false;} };
   const editPanel = (fn: (p: Panel, s: Scene) => void, id = panel?.id) => edit(p => { const found = findPanel(p, id!); if (found) fn(found.panel, found.scene); });
   const editLayer = (fn: (l: Layer) => void, panelId = panel?.id, id = layer?.id) => editPanel(p => { const l = p.layers.find(l => l.id === id); if (l) fn(l); }, panelId);
   const select = (id: string, selectedLayer?: string) => {
@@ -462,7 +463,7 @@ export default function App() {
   }, [workspace,drawingPreview,tool]);
   useAudioPlayback(project,playing,playFrame,frame=>{setPlayFrame(frame);if(project)setSelectedId(panelAtFrame(project,frame).panel.id);},()=>setPlaying(false),report);
   const addPanel = () => { if (!scene) return; const p = makePanel(nextName('Panel',scene.panels.map(p=>p.name),preferences.panelDigits), project!.fps); p.duration = preferences.defaultSeconds * project!.fps;p.layers[0].kind=preferences.defaultLayerKind; edit(draft => draft.scenes.find(s => s.id === scene.id)!.panels.push(p)); select(p.id); };
-  const addScene = () => { if (!project) return; const s = makeScene(nextName('Scene',project.scenes.map(s=>s.name),preferences.sceneDigits,preferences.sceneIncrement), project.fps); s.panels[0].name=nextName('Panel',[],preferences.panelDigits);s.panels[0].layers[0].kind=preferences.defaultLayerKind;s.panels[0].duration = preferences.defaultSeconds * project.fps; edit(draft => { if (draft.scenes.every(existing=>!!existing.sequentialCamera)) { s.sequentialCamera={version:1,panels:{}}; draft.schemaVersion=5; } draft.scenes.push(s); }); select(s.panels[0].id); };
+  const addScene = () => { if (!project) return; const s = makeScene(nextName('Scene',project.scenes.map(s=>s.name),preferences.sceneDigits,preferences.sceneIncrement), project.fps); s.panels[0].name=nextName('Panel',[],preferences.panelDigits);s.panels[0].layers[0].kind=preferences.defaultLayerKind;s.panels[0].duration = preferences.defaultSeconds * project.fps; edit(draft => { if (draft.scenes.every(existing=>!!existing.sequentialCamera)) { s.sequentialCamera={version:1,panels:{}}; if(draft.schemaVersion===4)draft.schemaVersion=5; } draft.scenes.push(s); }); select(s.panels[0].id); };
   const addLayer = (id = panel?.id, kind = newLayerKind) => { const found = project && findPanel(project, id!); if (!found) return; const l = makeLayer(`Layer ${found.panel.layers.length + 1}`,kind); editPanel(p => p.layers.push(l), id); select(id!, l.id); };
   const removePanel = async () => {if(!panel||!project)return;if(scene!.panels.length<=1){report('Keep at least one panel per scene.');return;}if(await ask(`Delete “${panel.name}” and its layers? Its camera keys are removed; remaining camera motion and absolute audio times are preserved. You can undo this.`)){try{installEdit(removeStoryboardPanel(historyRef.current!.present,panel.id));}catch(e){report((e as Error).message);}}};
   const removeScene=async()=>{

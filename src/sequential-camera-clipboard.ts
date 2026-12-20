@@ -16,7 +16,7 @@ const cloneState=(state:PanelCameraState):PanelCameraState=>
 
 export function copySequentialPanelCamera(project:Project,sceneId:string,panelId:string):SequentialCameraClipboard {
  const scene=project.scenes.find(s=>s.id===sceneId);
- if(!scene?.sequentialCamera||project.schemaVersion!==5)throw new Error('Sequential camera storage is required for RB1 copy.');
+ if(!scene?.sequentialCamera||project.schemaVersion<5)throw new Error('Sequential camera storage is required for RB1 copy.');
  const panel=scene.panels.find(p=>p.id===panelId);
  if(!panel)throw new Error('Source panel not found.');
  const state=scene.sequentialCamera.panels[panelId]??{mode:'inherit' as const};
@@ -39,7 +39,7 @@ function retime(keys:RelativeCameraKey[],sourceDuration:number,destDuration:numb
 export function pasteSequentialPanelCamera(project:Project,sceneId:string,panelId:string,clip:SequentialCameraClipboard):Project {
  if(clip?.kind!=='sequential-camera'||clip.version!==1)throw new Error('Unsupported camera clipboard.');
  const scene=project.scenes.find(s=>s.id===sceneId);
- if(!scene?.sequentialCamera||project.schemaVersion!==5)throw new Error('Sequential camera storage is required for RB1 paste.');
+ if(!scene?.sequentialCamera||project.schemaVersion<5)throw new Error('Sequential camera storage is required for RB1 paste.');
  const panel=scene.panels.find(p=>p.id===panelId);
  if(!panel)throw new Error('Destination panel not found.');
  const state:PanelCameraState=clip.state.mode==='animated'?

@@ -41,6 +41,14 @@ try {
     await dialog.getByLabel('Search help topics').fill(query);
     await dialog.getByRole('heading', { name: heading, exact: true }).waitFor();
   }
+  for(const removed of [
+    'Declared deployment targets are not a guarantee',
+    'WebM uses Chromium recording in the unified dialog',
+    'The candidate is not notarized'
+  ]){
+    await dialog.getByLabel('Search help topics').fill(removed);
+    await dialog.getByText('No matching help topics. Try a different search term.').waitFor();
+  }
   await dialog.getByRole('button', { name: 'Camera', exact: true }).click();
   await dialog.getByLabel('Search help topics').fill('not-a-real-help-topic');
   await dialog.getByText('No matching help topics. Try a different search term.').waitFor();

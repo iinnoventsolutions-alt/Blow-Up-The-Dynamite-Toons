@@ -36,6 +36,11 @@ function scaleStroke(stroke: Stroke, scale: number) {
   if (stroke.contours) stroke.contours = stroke.contours.map(path => path.map(point));
   if (stroke.outline) stroke.outline = stroke.outline.map(point);
   stroke.size *= scale;
+  // Both the artwork and the mask's original path scale in project space.
+  // Conjugating its affine transform by uniform scale changes only translation.
+  if(stroke.eraseTransforms)for(const target of stroke.eraseTransforms){
+    target.matrix[4]*=scale;target.matrix[5]*=scale;
+  }
   if (stroke.tool === 'text') {
     if (stroke.fontSize !== undefined) stroke.fontSize *= scale;
     if (stroke.tracking !== undefined) stroke.tracking *= scale;
