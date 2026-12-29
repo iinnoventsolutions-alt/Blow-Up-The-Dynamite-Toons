@@ -34,6 +34,7 @@ const exportProjects = createTrustedProjectRegistry({inspectProject(project) {
 const pagePath = path.join(__dirname, '../dist/index.html');
 const pageURL = pathToFileURL(pagePath).href;
 const dataPath = (name) => path.join(app.getPath('userData'), name);
+const exportDestinations=require('./export-destinations.cjs').createExportDestinations({filePath:dataPath('export-destination.json')});
 function trusted(event) { assertTrustedSender(event, win, pageURL, windowIsUsable); }
 function handle(channel, fn) { ipcMain.handle(channel, async (event, ...args) => { trusted(event); try { return { ok: true, value: await fn(...args) }; } catch (error) { return { ok: false, error: error.message || 'Operation failed.' }; } }); }
 const queued = (fn) => { const result = saveQueue.then(fn); saveQueue = result.catch(() => {}); return result; };
@@ -63,15 +64,14 @@ app.whenReady().then(async () => {
     if (result.canceled) return null;
     return queued(() => openPath(result.filePaths[0]));
   });
-  handle('export:pdf', (data, name, openAfter) => queued(() => require('./pdf-export.cjs').exportPdf(data, name, openAfter, { dialog, shell, win })));
+  handle('export:pdf', (data, name, openAfter) => queued(() => require('./pdf-export.cjs').exportPdf(data, name, openAfter, { dialog, shell, win, exportDestinations })));
   handle('project:new', () => queued(async () => { currentPath = null; exportProjects.clear(); }));
   handle('project:save', (text, saveAs) => queued(async () => {
     const { parseProject } = await import('../src/project-format.js'); const project = parseProject(text);
     let destination = currentPath;
     if (!destination || saveAs === true || path.extname(destination).toLowerCase() !== '.issb') {
-      const result = await dialog.showSaveDialog(win, { defaultPath: destination ? destination.replace(/\.[^.]+$/, '.issb') : `${project.title.replace(/[^a-zA-Z0-9 _-]/g, '').slice(0, 100) || 'Storyboard'}.issb`, filters: [{ name: metadata.name, extensions: ['issb'] }] });
-      if (result.canceled) return null; destination = result.filePath;
-      if (!destination.toLowerCase().endsWith('.issb')) destination += '.issb';
+      destination = await require('./project-save-destination.cjs').selectProjectSaveDestination(dialog, win, { defaultPath: destination ? destination.replace(/\.[^.]+$/, '.issb') : `${project.title.replace(/[^a-zA-Z0-9 _-]/g, '').slice(0, 100) || 'Storyboard'}.issb`, filters: [{ name: metadata.name, extensions: ['issb'] }] });
+      if (!destination) return null;
     }
     await atomicWrite(destination, text); exportProjects.clear(); exportProjects.publish(project); currentPath = destination; await remember(destination);
     return { name: path.basename(destination) };
@@ -122,7 +122,25 @@ app.whenReady().then(async () => {
   const menus = [];
   if (process.platform === 'darwin') menus.push({ label: metadata.name, submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { type: 'separator' }, { label: 'Quit', accelerator: 'Cmd+Q', click: requestQuit }] });
   menus.push({ label: 'File', submenu: [{ label: 'New Project', id:'new', accelerator: 'CmdOrCtrl+N', click: action('new') }, { label: 'Open…', id:'open', accelerator: 'CmdOrCtrl+O', click: action('open') }, { type: 'separator' }, { label: 'Save', accelerator: 'CmdOrCtrl+S', id: 'save', click: action('save') }, { label: 'Save As…', accelerator: 'CmdOrCtrl+Shift+S', id: 'save-as', click: action('save-as') }, { type: 'separator' }, { label: 'Export PDF…', id: 'export-pdf', click: action('export-pdf') }, { type: 'separator' }, { label: 'Close', click: () => closeWindow(win) }] });
-  menus.push({ label: 'Edit', submenu: [{ label: 'Undo', accelerator: 'CmdOrCtrl+Z', id: 'undo', click: action('undo') }, { label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', id: 'redo', click: action('redo') }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }, { type: 'separator' }, { label: 'Preferences…', id:'preferences', click: action('preferences') }] });
+  // Keep native text operations intact while routing drawing edits through the guarded renderer contract.
+  const clipboardAction = (operation) => () => {
+    if (!windowIsUsable(win)) return;
+    if (menuState.artworkContext) { action('art-'+operation)(); return; }
+    const web = win.webContents;
+    const method = operation==='select-all'?'selectAll':operation==='paste-in-place'?'paste':operation;
+    if (typeof web[method]==='function') web[method]();
+  };
+  menus.push({ label: 'Edit', submenu: [
+    { label: 'Undo', accelerator: 'CmdOrCtrl+Z', id: 'undo', click: action('undo') },
+    { label: 'Redo', accelerator: 'CmdOrCtrl+Shift+Z', id: 'redo', click: action('redo') },
+    { type: 'separator' },
+    { label: 'Cut', accelerator: 'CmdOrCtrl+X', id:'edit-cut', click:clipboardAction('cut') },
+    { label: 'Copy', accelerator: 'CmdOrCtrl+C', id:'edit-copy', click:clipboardAction('copy') },
+    { label: 'Paste', accelerator: 'CmdOrCtrl+V', id:'edit-paste', click:clipboardAction('paste') },
+    { label: 'Paste in Place', accelerator: 'CmdOrCtrl+Shift+V', id:'edit-paste-in-place', click:clipboardAction('paste-in-place') },
+    { label: 'Select All', accelerator: 'CmdOrCtrl+A', id:'edit-select-all', click:clipboardAction('select-all') },
+    { type: 'separator' }, { label: 'Preferences…', id:'preferences', click: action('preferences') }
+  ] });
   const {createGuardedReloadMenu}=require('./guarded-reload.cjs');
   const reloadMenu=createGuardedReloadMenu({app,platform:process.platform,env:process.env,getWindow:()=>win,canReload:()=>!dirty&&!closePrompt&&!quitRequested&&!guardedQuit.pending(),pageURL});
   menus.push({ label: 'View', submenu: [{ role: 'togglefullscreen' }, { type: 'separator' }, { label: 'Performance Diagnostics', accelerator: 'CmdOrCtrl+Shift+I', click: action('performance-diagnostics') }, ...reloadMenu] });
@@ -149,14 +167,14 @@ app.whenReady().then(async () => {
   const onionIndex=viewMenu.findIndex(i=>i.id==='onion-toggle');
   viewMenu.splice(onionIndex,1,{label:'Onion Skin',submenu:[commandItem('Show / Hide','onion-toggle'),...['backward','forward'].map(d=>({label:d==='backward'?'Previous Panels':'Next Panels',submenu:Array.from({length:6},(_,n)=>commandItem(String(n),`onion-${d}-${n}`))}))]});
   menus.push({label:'Play',submenu:[["Play / Resume","play"],["Pause","pause"],["Stop","stop"],["First Panel","first-panel"],["Previous Panel","previous-panel"],["Next Panel","next-panel"],["Last Panel","last-panel"]].map(([label,id])=>commandItem(label,id))});
-  menus.push({label:"Storyboard",submenu:[...[["New Scene","new-scene"],["New Panel","new-panel"],["Duplicate Panel","duplicate-panel"],["Delete Panel","delete-panel"],["Rename Scene…","rename-scene"],["Rename Panel…","rename-panel"],["Change Panel Duration…","panel-duration"],["Add Transition","add-transition"],["Edit Selected Transition","edit-transition"],["Remove Selected Transition","remove-transition"]].map(([label,id])=>commandItem(label,id))]});
+  menus.push({label:"Storyboard",submenu:[...[["New Scene","new-scene"],["Duplicate Scene","duplicate-scene"],["Delete Scene…","delete-scene"],["New Panel","new-panel"],["Duplicate Panel","duplicate-panel"],["Move Panel Earlier","move-panel-earlier"],["Move Panel Later","move-panel-later"],["Move Scene Earlier","move-scene-earlier"],["Move Scene Later","move-scene-later"],["Delete Panel","delete-panel"],["Rename Scene…","rename-scene"],["Rename Panel…","rename-panel"],["Change Panel Duration…","panel-duration"],["Add Transition","add-transition"],["Edit Selected Transition","edit-transition"],["Remove Selected Transition","remove-transition"]].map(([label,id])=>commandItem(label,id))]});
   menus.push({label:"Layer",submenu:[...[["New Vector Layer","new-vector-layer"],["New Bitmap Layer","new-bitmap-layer"],["Rename Layer…","rename-layer"],["Delete Layer","delete-layer"],["Move Up","layer-up"],["Opacity…","layer-opacity"],["Lock / Unlock","layer-lock"],["Show / Hide","layer-visibility"],["Flatten to Bitmap","flatten-layer"]].map(([label,id])=>commandItem(label,id))]});
   menus.push({label:"Camera",submenu:[...[["Select Camera Tool","camera-select-tool"],["Animate In/Out","camera-animate"],["Select IN","camera-in"],["Select OUT","camera-out"],["Add Intermediate Keyframe","camera-add-key"],["Delete Selected Keyframe","camera-delete-key"]].map(([label,id])=>commandItem(label,id)),{label:'Reset Camera',submenu:[commandItem('Selected Keyframe','camera-reset-key'),commandItem('Panel','camera-reset-panel'),commandItem('Scene','camera-reset-scene')]}]});
   menus.push({label:'Sound',submenu:[["Import Audio…","import-audio"],["New Audio Track","new-audio-track"],["New-Track Imports","new-track-imports"],["Delete Track","delete-audio-track"],["Delete Selected Clip","delete-audio-clip"],["Mute / Unmute","mute-audio-track"],["Adjust Volume…","audio-volume"]].map(([label,id])=>commandItem(label,id==='import-audio'?'sound-import-audio':id))});
   menus.push({label:"Tools",submenu:[...[["Select (V)","tool-select"],["Select Color","tool-select-color"],["Brush (B)","tool-brush"],["Pencil (P)","tool-pencil"],["Contour","tool-contour"],["Pencil Editor","tool-pencil-editor"],["Eraser (E)","tool-eraser"],["Paint Bucket (F)","tool-bucket"],["Shape (U)","tool-shape"],["Text (T)","tool-text"],["Color Picker (I)","tool-picker"],["Hand / Pan (H)","tool-hand"],["Zoom (Z)","tool-zoom"],["Rotate View (R)","tool-rotate-view"],["Camera (C)","tool-camera"]].map(([label,id])=>commandItem(label,id))]});
   menus.push({label:'Window',submenu:[{role:'minimize'},{role:'zoom'},{role:'front'}]});
   menus.push({label:'Help',submenu:[commandItem('Storyboard Help','help'),commandItem('Keyboard Shortcuts','keyboard-shortcuts')]});
-  const contextualCommands = ['new','open','preferences',...["play","pause","stop","first-panel","previous-panel","next-panel","last-panel","sound-import-audio","new-audio-track","new-track-imports","delete-audio-track","delete-audio-clip","mute-audio-track","audio-volume"],"camera-select-tool","camera-animate",...["new-scene","new-panel","duplicate-panel","delete-panel","rename-scene","rename-panel","panel-duration","add-transition","edit-transition","remove-transition","new-vector-layer","new-bitmap-layer","rename-layer","delete-layer","layer-up","layer-opacity","layer-lock","layer-visibility","flatten-layer","tool-camera","camera-in","camera-out","camera-add-key","camera-delete-key","tool-select","tool-select-color","tool-brush","tool-pencil","tool-contour","tool-pencil-editor","tool-eraser","tool-bucket","tool-shape","tool-text","tool-picker","tool-hand","tool-zoom","tool-rotate-view","camera-reset-key","camera-reset-panel","camera-reset-scene"],'save','save-as','export-pdf','undo','redo','clear-recent','import-audio','export-animatic','export-png','export-camera-png','export-overlay-png','workspace-drawing','workspace-panel','workspace-timeline','workspace-pitch','zoom-in','zoom-out','fit-canvas','safe-area','onion-toggle','help','keyboard-shortcuts','import-image',...['backward','forward'].flatMap(d=>Array.from({length:6},(_,n)=>`onion-${d}-${n}`))];
+  const contextualCommands = ['new','open','preferences',...["play","pause","stop","first-panel","previous-panel","next-panel","last-panel","sound-import-audio","new-audio-track","new-track-imports","delete-audio-track","delete-audio-clip","mute-audio-track","audio-volume"],"camera-select-tool","camera-animate",...["new-scene","duplicate-scene","delete-scene","new-panel","duplicate-panel","move-panel-earlier","move-panel-later","move-scene-earlier","move-scene-later","delete-panel","rename-scene","rename-panel","panel-duration","add-transition","edit-transition","remove-transition","new-vector-layer","new-bitmap-layer","rename-layer","delete-layer","layer-up","layer-opacity","layer-lock","layer-visibility","flatten-layer","tool-camera","camera-in","camera-out","camera-add-key","camera-delete-key","tool-select","tool-select-color","tool-brush","tool-pencil","tool-contour","tool-pencil-editor","tool-eraser","tool-bucket","tool-shape","tool-text","tool-picker","tool-hand","tool-zoom","tool-rotate-view","camera-reset-key","camera-reset-panel","camera-reset-scene"],'save','save-as','export-pdf','undo','redo','clear-recent','import-audio','export-animatic','export-png','export-camera-png','export-overlay-png','workspace-drawing','workspace-panel','workspace-timeline','workspace-pitch','zoom-in','zoom-out','fit-canvas','safe-area','onion-toggle','help','keyboard-shortcuts','import-image',...['backward','forward'].flatMap(d=>Array.from({length:6},(_,n)=>`onion-${d}-${n}`))];
   for (const menu of menus) for (const item of menu.submenu) {
     if (item.id && contextualCommands.includes(item.id)) item.enabled = false;
   }
@@ -200,7 +218,7 @@ app.whenReady().then(async () => {
     const guardedProductionAuthorized = app.isPackaged && formatPolicy.capabilities.mp4 && formatPolicy.capabilities.mov;
     const exportOptIn = app.isPackaged ? guardedProductionAuthorized : testExportOptIn;
     const isolatedExportRuntime = legacyExportOptIn
-      ? createIsolatedElectronExportHarness({ipcMain, window: thisWindow, pageURL, windowIsUsable, registry: exportProjects, resourcesPath: process.resourcesPath, dialog, formatPolicy:legacyFormatPolicy, enabled: true})
+      ? createIsolatedElectronExportHarness({ipcMain, window: thisWindow, pageURL, windowIsUsable, registry: exportProjects, resourcesPath: process.resourcesPath, dialog, exportDestinations, formatPolicy:legacyFormatPolicy, enabled: true})
       : createIsolatedExportRuntime({ipcMain, window: thisWindow, pageURL, windowIsUsable});
     // Separate opt-in for the guarded route; legacy developer WebM remains independent.
     const guardedRequested = guardedRouteRequested({isPackaged:app.isPackaged,platform:process.platform,testExportOptIn,env:process.env});
@@ -208,7 +226,7 @@ app.whenReady().then(async () => {
     const lifecycle=createGuardedDocumentLifecycle({
       window:thisWindow,recovery:guardedRecovery,
       createRuntime:live=>createGuardedWindowExport({ipcMain,window:thisWindow,pageURL,windowIsUsable:w=>live()&&windowIsUsable(w),isPackaged:app.isPackaged,platform:process.platform,developmentOptIn:guardedRequested,productionAuthorized:guardedProductionAuthorized,capabilities:formatPolicy.capabilities,resourcesPath:process.resourcesPath}),
-      createPreparation:(runtime,live)=>createGuardedPreparation({runtime,dialog,window:thisWindow,authenticate:event=>assertTrustedSender(event,thisWindow,pageURL,w=>live()&&windowIsUsable(w))}),
+      createPreparation:(runtime,live)=>createGuardedPreparation({runtime,dialog,exportDestinations,window:thisWindow,authenticate:event=>assertTrustedSender(event,thisWindow,pageURL,w=>live()&&windowIsUsable(w))}),
       onBinding:binding=>{if(win===thisWindow)guardedPreparation=binding;},
       onError:error=>console.error('[Guarded export] Document lifecycle failed:',error?.name??'Error')
     });

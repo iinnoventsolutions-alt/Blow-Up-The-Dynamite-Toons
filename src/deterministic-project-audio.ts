@@ -31,8 +31,8 @@ export async function mixProjectAudioInBrowser(project:Project,signal?:AbortSign
  const {audioBuffers}=await import('./audio-engine.ts');
  signal?.throwIfAborted();
  const buffers=await audioBuffers(project);
- signal?.throwIfAborted();
- return mixProjectAudio(project,async id=>{
+ try{signal?.throwIfAborted();
+ return await mixProjectAudio(project,async id=>{
   const buffer=buffers.get(id);
   if(!buffer)throw new Error('Audio media is not ready: '+id);
   const rate=48000,output=new Float32Array(Math.round(buffer.duration*rate));
@@ -46,4 +46,5 @@ export async function mixProjectAudioInBrowser(project:Project,signal?:AbortSign
   }
   return {sampleRate:48000,samples:output};
  },signal);
+ }finally{buffers.release();}
 }

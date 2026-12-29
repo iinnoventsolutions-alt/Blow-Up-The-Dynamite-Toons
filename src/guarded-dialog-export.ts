@@ -10,9 +10,9 @@ export class PublishedCleanupPending extends Error {
  constructor(sessionId:string){super('Video exported; cleanup remains pending.');this.sessionId=sessionId;this.name='PublishedCleanupPending';}
 }
 type Channel=NonNullable<NonNullable<Window['desktop']>['guardedExport']>;
-export async function guardedDialogExport(project:Project,format:'mp4'|'mov',channel:Pick<Channel,'prepare'|'start'|'cancelPreparation'>&Partial<Pick<Channel,'onProgress'>>,signal:AbortSignal,onProgress?:(progress:GuardedProgress)=>void){
+export async function guardedDialogExport(project:Project,format:'mp4'|'mov',channel:Pick<Channel,'prepare'|'start'|'cancelPreparation'>&Partial<Pick<Channel,'onProgress'>>,signal:AbortSignal,onProgress?:(progress:GuardedProgress)=>void,stem?:string){
  if(signal.aborted)return false;
- const snapshot=guardedProjectPreparation(project,format);
+ const snapshot=guardedProjectPreparation(project,format,stem);
  const prepared=await channel.prepare(snapshot.text,snapshot.request);
  if(!prepared)return false;
  const id=prepared.id;

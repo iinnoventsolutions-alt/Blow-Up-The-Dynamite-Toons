@@ -1,6 +1,11 @@
 import { validateProject } from './project-format.js';
 export type Point = [number, number, number];
-export type Stroke = { id: string; tool: 'brush' | 'pencil' | 'eraser' | 'shape' | 'text' | 'fill' | 'image'; color: string; size: number; points: Point[]; contours?: Point[][]; outline?: Point[]; opacity?: number; texture?: 'solid' | 'graphite' | 'chalk'; cap?: 'round' | 'butt' | 'square'; capStart?: 'round' | 'butt' | 'square'; capEnd?: 'round' | 'butt' | 'square'; join?: 'round' | 'bevel' | 'miter'; shape?: 'rectangle' | 'ellipse' | 'line'; fill?: string; text?: string; font?: string; fontSize?: number; bold?: boolean; italic?: boolean; align?: 'left' | 'center' | 'right'; tracking?: number; lineSpacing?: number; indent?: number; autoKern?: boolean; textScaleX?: number; rotation?: number; source?: string };
+// Erasers retain their original geometry and chronological position. An optional
+// scope is used for copied artwork; sparse per-artwork affine overrides move
+// a cut with its owner without duplicating the original eraser path.
+export type EraserMatrix = [number,number,number,number,number,number];
+export type EraserTargetTransform = { id:string; matrix:EraserMatrix };
+export type Stroke = { id: string; tool: 'brush' | 'pencil' | 'eraser' | 'shape' | 'text' | 'fill' | 'image'; color: string; size: number; points: Point[]; contours?: Point[][]; outline?: Point[]; opacity?: number; texture?: 'solid' | 'graphite' | 'chalk'; cap?: 'round' | 'butt' | 'square'; capStart?: 'round' | 'butt' | 'square'; capEnd?: 'round' | 'butt' | 'square'; join?: 'round' | 'bevel' | 'miter'; shape?: 'rectangle' | 'ellipse' | 'line'; fill?: string; text?: string; font?: string; fontSize?: number; bold?: boolean; italic?: boolean; align?: 'left' | 'center' | 'right'; tracking?: number; lineSpacing?: number; indent?: number; autoKern?: boolean; textScaleX?: number; rotation?: number; source?: string; eraseTargets?: string[]; eraseTransforms?: EraserTargetTransform[] };
 export type Layer = { id: string; name: string; visible: boolean; locked: boolean; opacity: number; strokes: Stroke[]; image?: string; kind?: 'vector' | 'bitmap' };
 export type StaticCameraPose = { x: number; y: number; zoom: number; rotation: number };
 export type Panel = { id: string; name: string; duration: number; staticCamera?: StaticCameraPose; dialogue: string; action: string; slugging: string; notes: string; layers: Layer[] };
@@ -10,7 +15,7 @@ export type Transition = {id:string;fromId:string;toId:string;type:'dissolve'|'e
 export type AudioAsset={id:string;name:string;source:string;duration:number;sampleRate:number;channels:number;peaks:number[]};
 export type AudioClip={id:string;assetId:string;name:string;start:number;offset:number;duration:number;gain:number};
 export type AudioTrack={id:string;name:string;gain:number;mute:boolean;solo:boolean;clips:AudioClip[]};
-export type Project = { format: 'innovent-storyboard'; schemaVersion: 4 | 5; id: string; title: string; subtitle: string; width: number; height: number; fps: number; scenes: Scene[]; transitions: Transition[];audioAssets:AudioAsset[];audioTracks:AudioTrack[] };
+export type Project = { format: 'innovent-storyboard'; schemaVersion: 4 | 5 | 6; id: string; title: string; subtitle: string; width: number; height: number; fps: number; scenes: Scene[]; transitions: Transition[];audioAssets:AudioAsset[];audioTracks:AudioTrack[] };
 export const uid = () => crypto.randomUUID();
 export const makeLayer = (name = 'Drawing', kind: 'vector' | 'bitmap' = 'vector') : Layer => ({ id: uid(), name, kind, visible: true, locked: false, opacity: 1, strokes: [] });
 export const makePanel = (name = 'Panel 1', fps = 24): Panel => ({ id: uid(), name, duration: fps * 5, dialogue: '', action: '', slugging: '', notes: '', layers: [makeLayer()] });
@@ -124,12 +129,21 @@ export function editPanelLayers(project: Project, panelId: string, layers: Layer
     };
   });
   if (!found) throw new Error('Panel no longer exists.');
-  const next = { ...project, scenes };
+  const usesScopedErase = layers.some(layer => layer.strokes.some(stroke => stroke.eraseTargets !== undefined || stroke.eraseTransforms !== undefined));
+  const next:Project = { ...project, scenes, schemaVersion: usesScopedErase ? 6 : project.schemaVersion };
   return validate ? validateProject(next) : next;
 }
 export function duplicatePanel(panel: Panel): Panel {
   const copy = structuredClone(panel); copy.id = uid(); copy.name = `${panel.name} copy`;
-  for (const layer of copy.layers) { layer.id = uid(); for (const stroke of layer.strokes) stroke.id = uid(); }
+  for (const layer of copy.layers) {
+    layer.id = uid();
+    const ids = new Map(layer.strokes.map(stroke => [stroke.id,uid()]));
+    for (const stroke of layer.strokes) {
+      stroke.id = ids.get(stroke.id)!;
+      if (stroke.eraseTargets) stroke.eraseTargets = stroke.eraseTargets.map(id => ids.get(id)!);
+      if (stroke.eraseTransforms) stroke.eraseTransforms = stroke.eraseTransforms.map(target => ({...target,id:ids.get(target.id)!}));
+    }
+  }
   return copy;
 }
 export function changeDuration(scene: Scene, panel: Panel, duration: number) {
@@ -234,4 +248,15 @@ export function duplicateStoryboardPanel(project:Project,panelId:string){
  const copy=duplicatePanel(found.panel);
  const next=editProject(project,draft=>{const scene=draft.scenes.find(s=>s.id===found.scene.id)!;scene.panels.splice(scene.panels.findIndex(p=>p.id===panelId)+1,0,copy);if(scene.sequentialCamera){const source=scene.sequentialCamera.panels[panelId];if(source)scene.sequentialCamera={...scene.sequentialCamera,panels:{...scene.sequentialCamera.panels,[copy.id]:structuredClone(source)}};}else rebuildPanelCameras(project,draft,new Set([scene.id]),new Map([[copy.id,panelId]]));});
  return {project:next,panelId:copy.id};
+}
+
+/** Delete one scene atomically; surviving scene-local cameras and absolute audio stay intact. */
+export function removeStoryboardScene(project:Project,sceneId:string){
+ const index=project.scenes.findIndex(s=>s.id===sceneId);
+ if(index<0)throw new Error('Scene no longer exists.');
+ if(project.scenes.length<=1)throw new Error('Keep at least one scene.');
+ const next=editProject(project,draft=>{draft.scenes.splice(index,1);});
+ const destination=next.scenes.slice(index).find(s=>s.panels.length)||next.scenes.slice(0,index).reverse().find(s=>s.panels.length);
+ if(!destination)throw new Error('Keep at least one panel in the project.');
+ return {project:next,panelId:destination.panels[0].id};
 }

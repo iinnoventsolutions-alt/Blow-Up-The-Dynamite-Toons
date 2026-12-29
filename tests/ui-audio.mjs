@@ -82,6 +82,38 @@ try{
   }
   assert(dissolveSamples.some(({r,b})=>r>40&&b>40),'Export renders the panel dissolve: '+JSON.stringify(dissolveSamples));
   assert(dissolveSamples.some(({r,g,b})=>g>150&&r<40&&b<40),'Export preserves the final green panel');execFileSync('ffmpeg',['-y','-v','error','-i','test-results/audio-animatic.webm','-vn','-ac','1','-ar','16000','-f','f32le','test-results/audio-export.raw']);const raw=await readFile('test-results/audio-export.raw');let sum=0;for(let i=0;i<raw.length;i+=4)sum+=raw.readFloatLE(i)**2;assert(Math.sqrt(sum/(raw.length/4))>.08,'Export contains audible mix');const amplitude=(frequency,a,b)=>{let re=0,im=0,n=0;for(let i=Math.floor(a*16000);i<Math.floor(b*16000);i++){const x=raw.readFloatLE(i*4);re+=x*Math.cos(2*Math.PI*frequency*n/16000);im+=x*Math.sin(2*Math.PI*frequency*n/16000);n++;}return 2*Math.hypot(re,im)/n;};assert(amplitude(440,.7,.9)>.1&&amplitude(660,.7,.9)>.1,'Both tracks appear in exported mix');assert(amplitude(440,1.7,1.9)<.03&&amplitude(660,1.7,1.9)>.1,'Trimmed voice ends while music continues');
- await page.getByRole('button',{name:'Export animatic',exact:true}).click();await page.locator('dialog').filter({has:page.getByRole('heading',{name:'Export animatic',exact:true})}).getByRole('button',{name:'Export WebM',exact:true}).click();await page.getByRole('button',{name:'Cancel export',exact:true}).click();await wait();assert.equal(await page.getByRole('dialog',{name:'Exporting animatic'}).count(),0);await page.setViewportSize({width:1100,height:740});await wait();await page.screenshot({path:'test-results/audio-compact.png'});await page.getByRole('button',{name:'New-track imports',exact:true}).click();execFileSync('ffmpeg',['-y','-v','error','-f','lavfi','-i','sine=frequency=330:duration=1','-c:a','libmp3lame','test-results/audio-import.mp3']);await page.locator('input[accept*=".wav"]').setInputFiles('test-results/audio-import.mp3');await page.waitForFunction(()=>document.querySelectorAll('.audio-track-lane').length===4);assert((await save()).audioAssets.some(a=>a.source.startsWith('data:audio/mpeg;base64,')));await page.getByRole('button',{name:'Delete track',exact:true}).click();await page.getByRole('button',{name:'Discard / Delete',exact:true}).click();assert.equal((await save()).audioTracks.length,3);const count=(await save()).audioAssets.length;await page.locator('input[accept*=".wav"]').setInputFiles({name:'bad.wav',mimeType:'audio/wav',buffer:Buffer.from('not audio')});await page.getByRole('status').filter({hasText:'Cannot decode'}).waitFor();assert.equal((await save()).audioAssets.length,count);
+ await page.getByRole('button',{name:'Export animatic',exact:true}).click();await page.locator('dialog').filter({has:page.getByRole('heading',{name:'Export animatic',exact:true})}).getByRole('button',{name:'Export WebM',exact:true}).click();await page.getByRole('button',{name:'Cancel export',exact:true}).click();await wait();assert.equal(await page.getByRole('dialog',{name:'Exporting animatic'}).count(),0);await page.setViewportSize({width:1100,height:740});await wait();await page.screenshot({path:'test-results/audio-compact.png'});await page.getByRole('button',{name:'New-track imports',exact:true}).click();execFileSync('ffmpeg',['-y','-v','error','-f','lavfi','-i','sine=frequency=330:duration=1','-c:a','libmp3lame','test-results/audio-import.mp3']);await page.locator('input[accept*=".wav"]').setInputFiles('test-results/audio-import.mp3');await page.waitForFunction(()=>document.querySelectorAll('.audio-track-lane').length===4);assert((await save()).audioAssets.some(a=>a.source.startsWith('data:audio/mpeg;base64,')));await page.getByRole('button',{name:'Delete track',exact:true}).click();await page.getByRole('button',{name:'Discard / Delete',exact:true}).click();assert.equal((await save()).audioTracks.length,3);const beforeBadImport=await save();
+ // Observe the real native decoder rejection without replacing its behavior.
+ await page.evaluate(()=>{
+  window.badAudioDecode=null;
+  const proto=BaseAudioContext.prototype;
+  const decode=proto.decodeAudioData;
+  proto.decodeAudioData=function(bytes,...args){
+   const malformed=bytes.byteLength===9&&
+    new TextDecoder().decode(bytes)==='not audio';
+   const result=decode.call(this,bytes,...args);
+   if(malformed)result.then(
+    ()=>{window.badAudioDecode={rejected:false};},
+    error=>{window.badAudioDecode={rejected:true,name:error.name,message:error.message};}
+   );
+   return result;
+  };
+ });
+ const priorToast=page.locator('.toast[role="status"]');
+ if(await priorToast.isVisible()){
+  await priorToast.getByTitle('Dismiss message').click();
+ }
+ await page.locator('input[accept*=".wav"]').setInputFiles({name:'bad.wav',mimeType:'audio/wav',buffer:Buffer.from('not audio')});
+ await page.waitForFunction(()=>window.badAudioDecode!==null);
+ const rejection=await page.evaluate(()=>window.badAudioDecode);
+ assert.equal(rejection.rejected,true,'Malformed WAV must be rejected by the native decoder');
+ assert.equal(typeof rejection.message,'string');
+ assert(rejection.message.trim().length>0,'Decoder supplies an error message');
+ await page.locator('.toast[role="status"]').filter({hasText:rejection.message}).waitFor({state:'visible'});
+ console.log('PASS malformed WAV rejection: '+JSON.stringify(rejection));
+ const afterBadImport=await save();
+ assert.deepEqual(afterBadImport.audioAssets,beforeBadImport.audioAssets,'Failed import preserves audio assets');
+ assert.deepEqual(afterBadImport.audioTracks,beforeBadImport.audioTracks,'Failed import preserves tracks and clips');
+ console.log('PASS failed audio import preserves project audio state');
  await page.getByRole('button',{name:'New-track imports',exact:true}).click();await page.locator('input[accept*=".wav"]').setInputFiles({name:'Long.wav',mimeType:'audio/wav',buffer:wav(220,180)});await page.waitForFunction(()=>document.querySelectorAll('.audio-track-lane').length===4);const large=await save();assert(large.audioAssets.at(-1).source.length>5*1024*1024);await page.getByRole('button',{name:'Panel properties',exact:true}).click();await page.getByLabel('Scene name',{exact:true}).fill('Recovered audio');await page.getByTitle('Preferences',{exact:true}).click();await page.getByLabel('Recovery snapshot delay · seconds after editing stops',{exact:true}).fill('5');await page.getByLabel('Recovery snapshot delay · seconds after editing stops',{exact:true}).press('Enter');await page.getByRole('button',{name:'Done',exact:true}).click();await page.waitForTimeout(5300);await page.reload();await page.getByRole('button',{name:'Restore recovery',exact:true}).click();await wait();const recovered=await save();assert.equal(recovered.scenes[0].name,'Recovered audio');assert(recovered.audioAssets.at(-1).source.length>5*1024*1024,'Large audio recovery bypasses localStorage quota');await page.getByRole('button',{name:'Timeline',exact:true}).click();await page.getByRole('button',{name:'New-track imports',exact:true}).click();await page.locator('input[accept*=".wav"]').setInputFiles({name:'Click.wav',mimeType:'audio/wav',buffer:wav(880,.05)});await page.waitForFunction(()=>document.querySelectorAll('.audio-track-lane').length===5);assert.equal((await save()).audioTracks.at(-1).clips[0].duration,1,'Short effects are accepted at the project frame rate');assert.deepEqual(errors,[]);console.log('PASS audio: import/waveforms, embedded round trip, mute/solo scheduling, properties, drag/trim, duplicate/delete, cross-track move, seek offsets, three-workspace sound, WebM video/audio and cancellation.');
 }catch(e){console.error(errors);await page.screenshot({path:'test-results/audio-failure.png'});throw e;}finally{await browser.close();server.kill();}

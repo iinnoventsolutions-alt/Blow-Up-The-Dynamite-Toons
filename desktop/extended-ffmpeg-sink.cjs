@@ -5,11 +5,12 @@ const os=require('node:os');
 const path=require('node:path');
 const {spawn}=require('node:child_process');
 const {validateExtendedContainer}=require('./extended-mp4-mov-combined-validator.cjs');
-const {selectExportEncoder}=require('./isolated-export-encoder-router.cjs');
+const {selectExtendedExportEncoder}=require('./isolated-export-encoder-router.cjs');
+const {rgbaToYuv420p}=require('./native-yuv420p.cjs');
 const {buildEncodingArgs}=require('./isolated-export-encoding-profile.cjs');
 const {exportCapacity,planExtendedExport,validateExtendedEncodedBytes}=require('./extended-export-capacity.cjs');
 const {createExtendedExportProcessLifecycle}=require('./extended-export-process-lifecycle.cjs');
-async function createExtendedFfmpegSink({resourcesPath,geometry,format,audio,signal,encoderOptions,spawnProcess=spawn,selectEncoder=selectExportEncoder,idleMs=exportCapacity.ENCODE_IDLE_MS,elapsedMs=exportCapacity.MAX_ENCODE_ELAPSED_MS,terminationMs=5000,monitorMs=1000,statfs=fs.statfs,statOutput=fs.lstat,maxEncodedBytes=exportCapacity.MAX_ENCODED_BYTES}){
+async function createExtendedFfmpegSink({resourcesPath,geometry,format,audio,signal,encoderOptions,spawnProcess=spawn,selectEncoder=selectExtendedExportEncoder,idleMs=exportCapacity.ENCODE_IDLE_MS,elapsedMs=exportCapacity.MAX_ENCODE_ELAPSED_MS,terminationMs=5000,monitorMs=1000,statfs=fs.statfs,statOutput=fs.lstat,maxEncodedBytes=exportCapacity.MAX_ENCODED_BYTES}){
  if(!Number.isSafeInteger(maxEncodedBytes)||maxEncodedBytes<1||maxEncodedBytes>exportCapacity.MAX_ENCODED_BYTES)throw new RangeError('Invalid encoded output ceiling');
  if(!Number.isSafeInteger(idleMs)||idleMs<1||idleMs>exportCapacity.ENCODE_IDLE_MS||!Number.isSafeInteger(elapsedMs)||elapsedMs<idleMs||elapsedMs>exportCapacity.MAX_ENCODE_ELAPSED_MS||!Number.isSafeInteger(terminationMs)||terminationMs<1||terminationMs>5000)throw new RangeError('Invalid lifecycle timeout');
  if(!Number.isSafeInteger(monitorMs)||monitorMs<1||monitorMs>1000)throw new RangeError('Invalid monitoring interval');
@@ -24,7 +25,9 @@ async function createExtendedFfmpegSink({resourcesPath,geometry,format,audio,sig
   if(a.sampleRate!==48000||a.channels!==2||a.totalFrames!==plan.audioFrames||!path.isAbsolute(a.audioFile)||(await fs.stat(a.audioFile)).size!==plan.rawAudioBytes)throw new Error('Invalid staged PCM');
  }
  signal?.throwIfAborted();
- const {binary}=await selectEncoder(resourcesPath,format,{...encoderOptions,signal});
+ // Only the trusted desktop encoder selection controls the internal input format.
+ const {binary,inputPixelFormat='rgba'}=await selectEncoder(resourcesPath,format,{...encoderOptions,signal});
+ if(!['rgba','yuv420p'].includes(inputPixelFormat))throw new Error('Invalid native encoder input format');
  signal?.throwIfAborted();
  const directory=await fs.mkdtemp(path.join(os.tmpdir(),'rfdr-extended-'));
  const output=path.join(directory,'export.'+format);
@@ -55,7 +58,7 @@ async function createExtendedFfmpegSink({resourcesPath,geometry,format,audio,sig
   },monitorMs);
  }
  function launch(){
-  const profile=buildEncodingArgs({format,width,height,fps,hasAudio:!!audio.staged,audioChannels:2,audioFile:audio.staged?.audioFile,output});
+  const profile=buildEncodingArgs({format,width,height,fps,hasAudio:!!audio.staged,audioChannels:2,audioFile:audio.staged?.audioFile,output,inputPixelFormat});
   const args=Object.freeze([...profile.slice(0,-1),'-fs',String(maxEncodedBytes),profile.at(-1)]);
   child=spawnProcess(binary,args,{shell:false,stdio:['pipe','ignore','pipe'],windowsHide:true});
   lifecycle=createExtendedExportProcessLifecycle(child,{timeoutMs:terminationMs});
@@ -75,7 +78,10 @@ async function createExtendedFfmpegSink({resourcesPath,geometry,format,audio,sig
   busy=true;
   try{
    if(!child){await Promise.race([stopped,checkCapacity()]);ensure();launch();}
-   const bytes=Buffer.from(frame.pixels.buffer,frame.pixels.byteOffset,frame.pixels.byteLength);
+   const bytes=inputPixelFormat==='yuv420p'
+    ?await rgbaToYuv420p(frame.pixels,width,height,ensure)
+    :Buffer.from(frame.pixels.buffer,frame.pixels.byteOffset,frame.pixels.byteLength);
+   ensure();
    await Promise.race([stopped,new Promise((resolve,reject)=>child.stdin.write(bytes,e=>e?reject(e):resolve()))]);
    ensure();count++;resetIdle();
   }catch(e){stop(e);throw e;}finally{busy=false;}

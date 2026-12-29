@@ -39,13 +39,64 @@ test('P1 reset panel removes owned animation but preserves other scenes',()=>{
  assert.deepEqual(next.scenes[1],original.scenes[1]);
  assert.deepEqual(parseProject(serializeProject(next)),next);
 });
-test('P1 resetting a later panel explicitly breaks inheritance to neutral',()=>{
- const p=animatedFixture(),s=p.scenes[0],later=s.panels[1],following=s.panels[2];
- assert.deepEqual(resolveCompatibleCamera(p,s.id,later.id,0).pose,altered);
+test('CM.1 resetting a later sequential panel restores previous effective OUT inheritance',()=>{
+ const p=animatedFixture(),s=p.scenes[0],first=s.panels[0],later=s.panels[1],following=s.panels[2];
+ const previousOut=resolveCompatibleCamera(p,s.id,first.id,first.duration-1).outPose;
+ const source=serializeProject(p);
  const next=resetCameraScope(p,s.id,later.id,'panel');
- assert.deepEqual(resolveCompatibleCamera(next,s.id,later.id,0).pose,defaultCamera(p));
- assert.deepEqual(resolveCompatibleCamera(next,s.id,following.id,0).pose,defaultCamera(p));
- assert.deepEqual(resolveCompatibleCamera(next,s.id,s.panels[0].id,s.panels[0].duration-1).pose,altered);
+ assert.equal(serializeProject(p),source);
+ assert.deepEqual(resolveCompatibleCamera(next,s.id,later.id,0).pose,previousOut);
+ assert.deepEqual(resolveCompatibleCamera(next,s.id,later.id,later.duration-1).pose,previousOut);
+ assert.deepEqual(resolveCompatibleCamera(next,s.id,following.id,0).pose,previousOut);
+ assert.equal(next.scenes[0].sequentialCamera!.panels[later.id],undefined);
+ assert.deepEqual(resolveCompatibleCamera(next,s.id,first.id,first.duration-1).pose,altered);
+ assert.deepEqual(parseProject(serializeProject(next)),next);
+});
+test('CM.1 clearing a later static break restores dynamic upstream inheritance',()=>{
+ let p=animatedFixture();const sceneId=p.scenes[0].id,firstId=p.scenes[0].panels[0].id,laterId=p.scenes[0].panels[1].id;
+ p=structuredClone(p);
+ p.scenes[0].sequentialCamera!.panels[laterId]={mode:'break',pose:defaultCamera(p)};
+ const cleared=resetCameraScope(p,sceneId,laterId,'panel');
+ assert.deepEqual(resolveCompatibleCamera(cleared,sceneId,laterId,0).pose,altered);
+ const revised={...altered,x:1140,y:590};
+ const changed=setSequentialCameraOut(cleared,sceneId,firstId,revised);
+ assert.deepEqual(resolveCompatibleCamera(changed,sceneId,laterId,0).pose,revised);
+ assert.deepEqual(resolveCompatibleCamera(cleared,sceneId,laterId,0).pose,altered);
+});
+test('CM.1 a later animated panel loses owned motion and inherits previous effective OUT',()=>{
+ let p=animatedFixture();const s=p.scenes[0],first=s.panels[0],second=s.panels[1];
+ p=enableSequentialPanelAnimation(p,s.id,second.id);
+ p=setSequentialCameraOut(p,s.id,second.id,{...altered,x:1444});
+ const next=resetCameraScope(p,s.id,second.id,'panel');
+ assert.deepEqual(resolveCompatibleCamera(next,s.id,second.id,0).pose,altered);
+ assert.deepEqual(resolveCompatibleCamera(next,s.id,second.id,second.duration-1).pose,altered);
+ assert.equal(next.scenes[0].sequentialCamera!.panels[second.id],undefined);
+});
+test('CM.1 first sequential panel reset remains default without altering scene reset contract',()=>{
+ const p=animatedFixture(),s=p.scenes[0],first=s.panels[0];
+ const next=resetCameraScope(p,s.id,first.id,'panel');
+ assert.deepEqual(resolveCompatibleCamera(next,s.id,first.id,first.duration-1).pose,defaultCamera(p));
+ assert.equal(next.scenes[0].sequentialCamera!.panels[first.id],undefined);
+});
+test('CM.1 legacy panel reset inherits previous evaluated OUT and keeps adjacent frames stable',()=>{
+ const p=makeProject(),s=p.scenes[0],first=s.panels[0],second=makePanel('Second'),third=makePanel('Third');
+ s.panels.push(second,third);
+ s.camera=[
+  {id:'c0',frame:0,...altered,interpolation:'linear'},
+  {id:'c1',frame:first.duration-1,...altered,interpolation:'linear'},
+  {id:'c2',frame:first.duration+second.duration-1,x:1440,y:680,zoom:2.1,rotation:15,interpolation:'linear'},
+  {id:'c3',frame:first.duration+second.duration+third.duration-1,x:1520,y:690,zoom:2.3,rotation:20,interpolation:'linear'}
+ ];
+ const prior=serializeProject(p);
+ const followingFrame=first.duration+second.duration;
+ const beforeFollowing=resolveCompatibleCamera(p,s.id,third.id,0).pose;
+ const next=resetCameraScope(p,s.id,second.id,'panel');
+ assert.equal(serializeProject(p),prior);
+ assert.deepEqual(resolveCompatibleCamera(next,s.id,second.id,0).pose,altered);
+ assert.deepEqual(resolveCompatibleCamera(next,s.id,second.id,second.duration-1).pose,altered);
+ assert.deepEqual(resolveCompatibleCamera(next,s.id,first.id,first.duration-1).pose,altered);
+ assert.deepEqual(resolveCompatibleCamera(next,s.id,third.id,0).pose,beforeFollowing);
+ assert.deepEqual(parseProject(serializeProject(next)),next);
 });
 test('P1 reset scene clears sequential camera without changing project schema',()=>{
  const p=animatedFixture(),s=p.scenes[0],next=resetCameraScope(p,s.id,s.panels[0].id,'scene');
