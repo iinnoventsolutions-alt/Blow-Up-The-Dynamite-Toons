@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { Panel, Project } from './model';
 import { findPanel } from './model';
-import { drawPanel, preloadImages } from './render';
+import { drawPanel, retainImages } from './render';
 import { onionPanels, type OnionSettings } from './onion';
 export default function OnionSkin({panel,project,settings}:{panel:Panel;project:Project;settings:OnionSettings}) {
  const ref=useRef<HTMLCanvasElement>(null),scene=findPanel(project,panel.id)!.scene;
@@ -12,7 +12,8 @@ export default function OnionSkin({panel,project,settings}:{panel:Panel;project:
   const canvas=ref.current!;canvas.width=Math.min(Math.round(project.width*(1+2*drawingMargin)),2400);canvas.height=Math.max(1,Math.round(canvas.width*project.height/project.width));
   const ctx=canvas.getContext('2d')!;ctx.clearRect(0,0,canvas.width,canvas.height);
   const skins=onionPanels(scene,panel.id,settings);
-  Promise.all(skins.map(s=>preloadImages(s.panel))).then(()=>{
+  const lease=retainImages(skins.map(s=>s.panel));
+  lease.ready.then(()=>{
    if(!active)return;
    const scratch=document.createElement('canvas');
    for(const skin of skins){
@@ -23,8 +24,8 @@ export default function OnionSkin({panel,project,settings}:{panel:Panel;project:
     sc.putImageData(pixels,0,0);ctx.globalAlpha=.55/skin.distance;ctx.drawImage(scratch,0,0);
    }
    ctx.globalAlpha=1;
-  }).catch(()=>{if(active)ctx.clearRect(0,0,canvas.width,canvas.height);});
-  return()=>{active=false;};
+  }).catch(()=>{if(active)ctx.clearRect(0,0,canvas.width,canvas.height);}).finally(lease.release);
+  return()=>{active=false;lease.release();};
  },[scene,panel.id,project.width,project.height,settings]);
  return <canvas ref={ref} className="onion-skin-surface" aria-hidden="true"/>;
 }

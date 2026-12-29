@@ -6,7 +6,7 @@ import { parseProject, serializeProject } from '../src/project-format.js';
 import { resolveCompatibleCamera } from '../src/sequential-camera.ts';
 import { audioWindows, makeAudioTrack } from '../src/audio-model.ts';
 
-const image = 'data:image/png;base64,iVBORw0KGgo=';
+const image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC';
 const pose = {x:960,y:540,zoom:1.2,rotation:12};
 const basicStroke = (): Stroke => ({id:uid(),tool:'brush',color:'#123456',size:12,points:[[100,200,.6],[300,400,1]]});
 const convert = (p:Project, patch:Partial<Pick<Project,'width'|'height'|'fps'>>) =>

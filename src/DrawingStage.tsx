@@ -12,7 +12,7 @@ import SequentialCameraOutOverlay from './SequentialCameraOutOverlay';
 import { resolveCompatibleCamera } from './sequential-camera';
 import { cameraAt, findPanel, uid, type Layer, type Panel, type Point, type Project, type Stroke } from './model';
 import { bounds, textLocalBounds, simplifyStroke, contourFromPoints, defaultToolOptions, editSelected, eligibleLayers, hitStroke, pointInPolygon, selectionBounds, transformSelected, type Selected, type Tool, type ToolOptions } from './artwork';
-import { canDraw, erasedAt, drawPanel, flattenLayer, layerCanvas, panelImagesReady, preloadImages } from './render';
+import { canDraw, erasedAt, drawPanel, flattenLayer, layerCanvas, panelImagesReady, preloadImages, retainImages } from './render';
 import { floodMask } from './flood';
 import {calculateFill,warmFillWorker} from './fill-compute';
 import { cameraCorners, localPanelStart, type CameraPose } from './camera';
@@ -44,6 +44,10 @@ export default function DrawingStage({onion,panel,project,layerId,tool,color,siz
  const working=()=>draft.current||latestPanel.current;
  useLayoutEffect(()=>{latestPanel.current=panel;},[panel]);
  const select=(items:Selected[])=>{selectionRef.current=items;setSelected(items);selectedPoint.current=null;onSelection(items);};
+ const draftLease=useRef<ReturnType<typeof retainImages>|null>(null);
+ const clearDraft=()=>{draft.current=null;draftLease.current?.release();draftLease.current=null;};
+ const holdRasterDraft=(next:Panel)=>{const lease=retainImages([next]);void lease.ready.catch(e=>onError(e.message));draftLease.current?.release();draftLease.current=lease;draft.current=next;};
+ useEffect(()=>()=>{draftLease.current?.release();},[]);
  const redrawCount=useRef(0);
  const redraw=()=>{const profiling=diagnosticsEnabled(),started=profiling?performance.now():0;if(canvas.current)drawPanel(canvas.current,working(),project,{transparent:onion.enabled,live:live.current?{layerId,stroke:live.current}:undefined,drawingMargin});if(profiling){const elapsed=performance.now()-started;const first=redrawCount.current++===0;if(first||elapsed>=16)recordPerformance(first?'Canvas redraw: first render':'Canvas redraw: render >=16ms',elapsed);}if(gesture.current?.kind==='transform'||gesture.current?.kind==='point')setTick(n=>n+1);};
  const schedule=()=>{if(frame.current)return;frame.current=requestAnimationFrame(()=>{frame.current=0;redraw();if(strokeStarted.current&&!strokeFrames.current){strokeFrames.current=1;recordPerformance(firstStroke.current?'First stroke: pointer down to first movement frame':'Stroke: pointer down to first movement frame',performance.now()-strokeStarted.current);}});};
@@ -68,14 +72,14 @@ export default function DrawingStage({onion,panel,project,layerId,tool,color,siz
     else layers.push(l);
    }
    if(profiling)recordPerformance('Drawing commit: layer preparation',performance.now()-layersAt);
-   if(!mounted.current||latestPanel.current!==previousPanel){draft.current=null;redraw();return;}
+   if(!mounted.current||latestPanel.current!==previousPanel){clearDraft();redraw();return;}
    const selectionAt=mark();
    const keep=selectionRef.current.filter(item=>layers.some(l=>l.id===item.layerId&&l.kind!=='bitmap'&&l.strokes.some(s=>s.id===item.id)));
    const pt=selectedPoint.current;
    latestPanel.current={...next,layers};
    if(profiling)recordPerformance('Drawing commit: selection and panel update',performance.now()-selectionAt);
    const parentAt=mark();
-   if(!onLayers(layers)){latestPanel.current=previousPanel;draft.current=null;select(selectionRef.current.filter(item=>previousPanel.layers.some(l=>l.id===item.layerId&&l.strokes.some(s=>s.id===item.id))));redraw();return;}
+   if(!onLayers(layers)){latestPanel.current=previousPanel;clearDraft();select(selectionRef.current.filter(item=>previousPanel.layers.some(l=>l.id===item.layerId&&l.strokes.some(s=>s.id===item.id))));redraw();return;}
    if(profiling){
     recordPerformance('Drawing commit: parent callback',performance.now()-parentAt);
     requestAnimationFrame(()=>{
@@ -86,15 +90,15 @@ export default function DrawingStage({onion,panel,project,layerId,tool,color,siz
     });
    }
    const finalAt=mark();
-   draft.current=null;select(keep);selectedPoint.current=pt;
+   clearDraft();select(keep);selectedPoint.current=pt;
    if(profiling)recordPerformance('Drawing commit: selection finalize',performance.now()-finalAt);
-  }catch(e){onError((e as Error).message);draft.current=null;redraw();}
+  }catch(e){onError((e as Error).message);clearDraft();redraw();}
   finally{committing.current=false;if(bitmapChanged)setBusy(false);}
  };
- const finishInline=(accept=true)=>{const edit=inlineRef.current;if(!edit)return;inlineRef.current=null;setInline(null);const next=structuredClone(panel),l=next.layers.find(l=>l.id===edit.layerId),stroke=l?.strokes.find(s=>s.id===edit.id);draft.current=null;if(accept&&l&&!l.locked&&l.visible&&stroke&&stroke.text!==edit.value){stroke.text=edit.value;onOptions({text:edit.value});void commit(next);}else redraw();};
+ const finishInline=(accept=true)=>{const edit=inlineRef.current;if(!edit)return;inlineRef.current=null;setInline(null);const next=structuredClone(panel),l=next.layers.find(l=>l.id===edit.layerId),stroke=l?.strokes.find(s=>s.id===edit.id);clearDraft();if(accept&&l&&!l.locked&&l.visible&&stroke&&stroke.text!==edit.value){stroke.text=edit.value;onOptions({text:edit.value});void commit(next);}else redraw();};
  useEffect(()=>{if(inline){const input=textInput.current;input?.focus();input?.setSelectionRange(inline.value.length,inline.value.length);}},[inline?.id]);
- const cancel=()=>{selectionEpoch.current++;inlineRef.current=null;setInline(null);gesture.current=null;live.current=null;draft.current=null;setRegion([]);cancelAnimationFrame(frame.current);frame.current=0;strokeStarted.current=0;redraw();};
- useEffect(()=>{selectionEpoch.current++;draft.current=null;live.current=null;gesture.current=null;select([]);setRegion([]);setPan({x:0,y:0});},[panel.id,layerId]);
+ const cancel=()=>{selectionEpoch.current++;inlineRef.current=null;setInline(null);gesture.current=null;live.current=null;clearDraft();setRegion([]);cancelAnimationFrame(frame.current);frame.current=0;strokeStarted.current=0;redraw();};
+ useEffect(()=>{selectionEpoch.current++;clearDraft();live.current=null;gesture.current=null;select([]);setRegion([]);setPan({x:0,y:0});},[panel.id,layerId]);
  useEffect(()=>{if(tool!=='bucket')return;const timer=setTimeout(()=>warmFillWorker(),0);return()=>clearTimeout(timer);},[tool]);
  useEffect(()=>{
   let active=true;
@@ -102,18 +106,19 @@ export default function DrawingStage({onion,panel,project,layerId,tool,color,siz
   // Diagnostic only: preserve the original preload-and-immediate-redraw path
   // while checking whether frame-queued redraws caused browser regressions.
   if(profiling&&panelImagesReady(panel))recordPerformance('Canvas: images already prepared',performance.now()-started);
-  preloadImages(panel).then(()=>{
+  const lease=retainImages([panel]);
+  lease.ready.then(()=>{
    if(!active)return;
    if(profiling)recordPerformance('Canvas: panel image preparation',performance.now()-started);
    redraw();
   }).catch(e=>{if(active)onError(e.message);});
-  return()=>{active=false;cancelAnimationFrame(frame.current);frame.current=0;};
+  return()=>{active=false;lease.release();cancelAnimationFrame(frame.current);frame.current=0;};
  },[panel,project.width,project.height,onion.enabled]);
  useLayoutEffect(()=>{cancel();const eligible=new Set(eligibleLayers(panel,layerId,options.selectionScope).map(l=>l.id));select(selectionRef.current.filter(s=>eligible.has(s.layerId)&&panel.layers.find(l=>l.id===s.layerId)?.strokes.some(p=>p.id===s.id)));},[panel.id,layerId,options.selectionScope,panel.layers.map(l=>`${l.id}:${l.visible}:${l.locked}`).join('|')]);
- useEffect(()=>{selectionEpoch.current++;if(['brush','pencil','eraser','bucket','shape','picker','hand','rotate-view','camera'].includes(tool)){const hadDraft=!!draft.current;draft.current=null;if(selectionRef.current.length)select([]);if(hadDraft)schedule();}},[tool]);
+ useEffect(()=>{selectionEpoch.current++;if(['brush','pencil','eraser','bucket','shape','picker','hand','rotate-view','camera'].includes(tool)){const hadDraft=!!draft.current;clearDraft();if(selectionRef.current.length)select([]);if(hadDraft)schedule();}},[tool]);
  const selectedArtwork=()=>{const s=selectionRef.current[0];return s?working().layers.find(l=>l.id===s.layerId)?.strokes.find(p=>p.id===s.id):undefined;};
  const applyCommand=(op:string)=>{const epoch=++selectionEpoch.current;
-  if(op==='clear'){draft.current=null;select([]);redraw();return;}
+  if(op==='clear'){clearDraft();select([]);redraw();return;}
   if(op==='select-all'){
    // Existing bitmap selection extracts pixels into a disposable draft; preserve that
    // contract for Select All rather than treating the bitmap background as absent.
@@ -127,7 +132,7 @@ export default function DrawingStage({onion,panel,project,layerId,tool,color,siz
      const polygon:Point[]=[[-1,-1,1],[project.width+1,-1,1],[project.width+1,project.height+1,1],[-1,project.height+1,1]];
      const raster=await rasterSelection(base,polygon);
      if(!mounted.current||epoch!==selectionEpoch.current||latestPanel.current!==committed)return;
-     draft.current=raster.next;
+     holdRasterDraft(raster.next);
      select([...vectors,...raster.items]);
      redraw();
     }catch(error){onError((error as Error).message);}
@@ -180,7 +185,7 @@ export default function DrawingStage({onion,panel,project,layerId,tool,color,siz
  const rasterSelection=async(base:Panel,polygon:Point[],click?:Point,onlyLayer?:string,keepPrevious=false):Promise<{next:Panel;items:Selected[]}>=>{const next=structuredClone(base),items:Selected[]=[];for(const l of eligibleLayers(next,layerId,options.selectionScope)){if(l.kind!=='bitmap'||(onlyLayer&&l.id!==onlyLayer))continue;if(project.width*project.height>16777216)throw new Error('Bitmap selections support up to 16 megapixels. Use a smaller project.');await preloadImages({layers:[l]} as Panel);const c=layerCanvas(l,project),ctx=c.getContext('2d')!,data=ctx.getImageData(0,0,c.width,c.height),mask=click?floodMask(data.data,c.width,c.height,click[0],click[1],options.tolerance,0):new Uint8Array(c.width*c.height);if(!click)for(let y=0;y<c.height;y++)for(let x=0;x<c.width;x++)if(pointInPolygon(x+.5,y+.5,polygon))mask[y*c.width+x]=1;
  if(keepPrevious){const old=l.strokes.filter(s=>selectionRef.current.some(item=>item.layerId===l.id&&item.id===s.id));if(old.length){const oldPixels=layerCanvas({...l,image:undefined,strokes:old},project).getContext('2d')!.getImageData(0,0,c.width,c.height).data;for(let i=0;i<mask.length;i++)if(oldPixels[i*4+3])mask[i]=1;}}
  const patch=document.createElement('canvas');patch.width=c.width;patch.height=c.height;const out=new ImageData(c.width,c.height);let minX=c.width,minY=c.height,maxX=0,maxY=0;for(let i=0;i<mask.length;i++){if(!mask[i]||data.data[i*4+3]===0)continue;const x=i%c.width,y=Math.floor(i/c.width);minX=Math.min(minX,x);minY=Math.min(minY,y);maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);out.data.set(data.data.subarray(i*4,i*4+4),i*4);data.data[i*4+3]=0;}if(minX>maxX)continue;patch.getContext('2d')!.putImageData(out,0,0);ctx.putImageData(data,0,0);const crop=document.createElement('canvas');crop.width=maxX-minX+1;crop.height=maxY-minY+1;crop.getContext('2d')!.drawImage(patch,minX,minY,crop.width,crop.height,0,0,crop.width,crop.height);const stroke:Stroke={id:uid(),tool:'image',source:crop.toDataURL('image/png'),color:'#000000',size:1,points:[[minX,minY,1],[maxX+1,maxY+1,1]]};l.image=c.toDataURL('image/png');l.strokes=[stroke];items.push({layerId:l.id,id:stroke.id});}await preloadImages(next);return{next,items};};
- const finishSelection=async(polygon:Point[],click?:Point,shift=false,rectangle=false)=>{const epoch=++selectionEpoch.current,committed=latestPanel.current;let items:Selected[]=[];const base=working();for(const l of eligibleLayers(base,layerId,options.selectionScope)){if(l.kind==='bitmap')continue;for(const s of l.strokes){if(s.tool==='eraser')continue;const b=bounds(s);if(click?(hitStroke(s,click[0],click[1],project.width/(svg.current?.clientWidth||500)*4)&&!erasedAt(l,s,click[0],click[1])):rectangle?intersectsMarquee(s,polygon[0],polygon[2]):s.points.some(p=>pointInPolygon(p[0],p[1],polygon))||pointInPolygon(b.x+b.width/2,b.y+b.height/2,polygon)||polygon.some(p=>hitStroke(s,p[0],p[1],0)))items.push({layerId:l.id,id:s.id});}}if(click&&items.length)items=items.slice(-1);setBusy(true);try{let onlyLayer:string|undefined;if(click){let highest=items.length?base.layers.findIndex(l=>l.id===items[0].layerId):-1;for(const l of eligibleLayers(base,layerId,options.selectionScope)){const index=base.layers.findIndex(x=>x.id===l.id);if(l.kind==='bitmap'&&index>highest){if(project.width*project.height>16777216)continue;await preloadImages({layers:[l]} as Panel);const c=layerCanvas(l,project),x=Math.floor(click[0]),y=Math.floor(click[1]);if(x>=0&&y>=0&&x<c.width&&y<c.height&&c.getContext('2d')!.getImageData(x,y,1,1).data[3]){onlyLayer=l.id;highest=index;items=[];}}}if(items.length)onlyLayer='none';}const raster=await rasterSelection(base,polygon,click,onlyLayer,shift);if(!mounted.current||epoch!==selectionEpoch.current||committed!==latestPanel.current)return;draft.current=raster.next;if(raster.items.length)items.push(...raster.items);select(shift?[...selectionRef.current.filter(item=>raster.next.layers.some(l=>l.id===item.layerId&&l.strokes.some(s=>s.id===item.id))),...items.filter(s=>!selectionRef.current.some(x=>x.id===s.id))]:items);redraw();}catch(e){if(epoch===selectionEpoch.current)onError((e as Error).message);}finally{setBusy(false);}};
+ const finishSelection=async(polygon:Point[],click?:Point,shift=false,rectangle=false)=>{const epoch=++selectionEpoch.current,committed=latestPanel.current;let items:Selected[]=[];const base=working();for(const l of eligibleLayers(base,layerId,options.selectionScope)){if(l.kind==='bitmap')continue;for(const s of l.strokes){if(s.tool==='eraser')continue;const b=bounds(s);if(click?(hitStroke(s,click[0],click[1],project.width/(svg.current?.clientWidth||500)*4)&&!erasedAt(l,s,click[0],click[1])):rectangle?intersectsMarquee(s,polygon[0],polygon[2]):s.points.some(p=>pointInPolygon(p[0],p[1],polygon))||pointInPolygon(b.x+b.width/2,b.y+b.height/2,polygon)||polygon.some(p=>hitStroke(s,p[0],p[1],0)))items.push({layerId:l.id,id:s.id});}}if(click&&items.length)items=items.slice(-1);setBusy(true);try{let onlyLayer:string|undefined;if(click){let highest=items.length?base.layers.findIndex(l=>l.id===items[0].layerId):-1;for(const l of eligibleLayers(base,layerId,options.selectionScope)){const index=base.layers.findIndex(x=>x.id===l.id);if(l.kind==='bitmap'&&index>highest){if(project.width*project.height>16777216)continue;await preloadImages({layers:[l]} as Panel);const c=layerCanvas(l,project),x=Math.floor(click[0]),y=Math.floor(click[1]);if(x>=0&&y>=0&&x<c.width&&y<c.height&&c.getContext('2d')!.getImageData(x,y,1,1).data[3]){onlyLayer=l.id;highest=index;items=[];}}}if(items.length)onlyLayer='none';}const raster=await rasterSelection(base,polygon,click,onlyLayer,shift);if(!mounted.current||epoch!==selectionEpoch.current||committed!==latestPanel.current)return;holdRasterDraft(raster.next);if(raster.items.length)items.push(...raster.items);select(shift?[...selectionRef.current.filter(item=>raster.next.layers.some(l=>l.id===item.layerId&&l.strokes.some(s=>s.id===item.id))),...items.filter(s=>!selectionRef.current.some(x=>x.id===s.id))]:items);redraw();}catch(e){if(epoch===selectionEpoch.current)onError((e as Error).message);}finally{setBusy(false);}};
  const fill=async(p:Point)=>{
   if(!layer||fillPending.current)return;
   fillPending.current=true;
@@ -293,7 +298,7 @@ export default function DrawingStage({onion,panel,project,layerId,tool,color,siz
  return <div className="stage-area" aria-busy={busy}><div className="stage-paper" style={{aspectRatio:`${project.width}/${project.height}`,'--aspect':project.width/project.height,transform:`translate(${pan.x}px,${pan.y}px) scale(${zoom}) rotate(${rotation}deg)`} as CSSProperties}>
   {onion.enabled&&<OnionSkin panel={panel} project={project} settings={onion}/>}
   <canvas ref={canvas} className={`drawing-surface tool-${effective}`} aria-label="Drawing canvas"/>
-  <svg ref={svg} className={`art-interaction tool-${effective}`} viewBox={`${-project.width*drawingMargin} ${-project.height*drawingMargin} ${extendedWidth} ${extendedHeight}`} preserveAspectRatio="none" onPointerDown={begin} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={e=>{if(gesture.current)finish(e);}} tabIndex={0} aria-label="Drawing tools surface" onDoubleClick={e=>{const inserted=insertedPoint.current;if(tool==='pencil-editor'&&inserted&&e.timeStamp-inserted.time<600&&Math.hypot(e.clientX-inserted.x,e.clientY-inserted.y)<5){insertedPoint.current=null;return;}const mode=(e.target as SVGElement).dataset.mode;if(mode==='point'||mode==='insert-point')return;if(tool==='text'){const p=localPoint(e.clientX,e.clientY),hit=eligibleLayers(panel,layerId,options.selectionScope).flatMap(l=>l.kind==='bitmap'?[]:l.strokes.filter(s=>s.tool==='text'&&hitStroke(s,p.x,p.y)).map(s=>({l,s}))).at(-1);if(hit){gesture.current=null;const edit={id:hit.s.id,layerId:hit.l.id,value:hit.s.text||''};select([{id:edit.id,layerId:edit.layerId}]);inlineRef.current=edit;setInline(edit);draft.current=null;redraw();}return;}if(!points?.length||!picked)return;const p=localPoint(e.clientX,e.clientY),next=structuredClone(working());editSelected(next,selected,s=>{const path=tool==='contour'?s.contours![0]:s.points;let best=0,distance=Infinity;path.forEach((a,i)=>{if(tool==='pencil-editor'&&i===path.length-1)return;const b=path[(i+1)%path.length],d=Math.hypot((a[0]+b[0])/2-p.x,(a[1]+b[1])/2-p.y);if(d<distance){distance=d;best=i;}});path.splice(best+1,0,[p.x,p.y,1]);return s;});void commit(next);}}>
+  <svg ref={svg} className={`art-interaction tool-${effective}`} viewBox={`${-project.width*drawingMargin} ${-project.height*drawingMargin} ${extendedWidth} ${extendedHeight}`} preserveAspectRatio="none" onPointerDown={begin} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={e=>{if(gesture.current)finish(e);}} tabIndex={0} aria-label="Drawing tools surface" onDoubleClick={e=>{const inserted=insertedPoint.current;if(tool==='pencil-editor'&&inserted&&e.timeStamp-inserted.time<600&&Math.hypot(e.clientX-inserted.x,e.clientY-inserted.y)<5){insertedPoint.current=null;return;}const mode=(e.target as SVGElement).dataset.mode;if(mode==='point'||mode==='insert-point')return;if(tool==='text'){const p=localPoint(e.clientX,e.clientY),hit=eligibleLayers(panel,layerId,options.selectionScope).flatMap(l=>l.kind==='bitmap'?[]:l.strokes.filter(s=>s.tool==='text'&&hitStroke(s,p.x,p.y)).map(s=>({l,s}))).at(-1);if(hit){gesture.current=null;const edit={id:hit.s.id,layerId:hit.l.id,value:hit.s.text||''};select([{id:edit.id,layerId:edit.layerId}]);inlineRef.current=edit;setInline(edit);clearDraft();redraw();}return;}if(!points?.length||!picked)return;const p=localPoint(e.clientX,e.clientY),next=structuredClone(working());editSelected(next,selected,s=>{const path=tool==='contour'?s.contours![0]:s.points;let best=0,distance=Infinity;path.forEach((a,i)=>{if(tool==='pencil-editor'&&i===path.length-1)return;const b=path[(i+1)%path.length],d=Math.hypot((a[0]+b[0])/2-p.x,(a[1]+b[1])/2-p.y);if(d<distance){distance=d;best=i;}});path.splice(best+1,0,[p.x,p.y,1]);return s;});void commit(next);}}>
 
    {region.length>1&&<polygon points={region.map(p=>`${p[0]},${p[1]}`).join(' ')} fill="#ff922c22" stroke="#ff922c" strokeWidth={handle/8} strokeDasharray={`${handle/2}`} pointerEvents="none"/>}
    {b&&!points&&!inline&&<g><rect data-mode="move" x={b.x} y={b.y} width={b.width} height={b.height} fill="#ff922c08" stroke="#ff922c" strokeWidth={handle/8}/>{(['nw','ne','sw','se'] as const).map(c=><rect key={c} data-mode="resize" data-corner={c} x={b.x+(c.includes('e')?b.width:0)-handle/2} y={b.y+(c.includes('s')?b.height:0)-handle/2} width={handle} height={handle} fill="#ff922c"/>)}<line x1={b.x+b.width/2} y1={b.y} x2={b.x+b.width/2} y2={b.y-handle*2} stroke="#ff922c" strokeWidth={handle/8}/><circle data-mode="rotate" cx={b.x+b.width/2} cy={b.y-handle*2} r={handle/2} fill="#ff922c"/></g>}

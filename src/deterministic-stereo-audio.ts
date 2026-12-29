@@ -63,12 +63,13 @@ export async function mixProjectStereoAudioInBrowser(project:Project,signal?:Abo
  if(frames(projectFrames(project)/project.fps)>Math.floor(MAX_BYTES/8))throw new RangeError('Stereo PCM exceeds 128 MiB budget');
  const {audioBuffers}=await import('./audio-engine.ts');
  const buffers=await audioBuffers(project);
- signal?.throwIfAborted();
- return mixProjectStereoAudio(project,async id=>{
+ try{signal?.throwIfAborted();
+ return await mixProjectStereoAudio(project,async id=>{
   const buffer=buffers.get(id);
   if(!buffer)throw new Error('Audio media is not ready');
   return buffer;
  },signal);
+ }finally{buffers.release();}
 }
 
 export function mixStereoAudio(durationSeconds:number,clips:readonly StereoClip[],signal?:AbortSignal):StereoPCM|null{
@@ -118,16 +119,23 @@ export async function createProjectStereoChunkSource(project:Project,decode:(id:
  const prepared=await prepareProjectStereo(project,decode,STEREO_MAX_FRAMES,signal);
  return prepared?createStereoChunkSource(prepared.duration,prepared.clips,signal):null;
 }
-export async function createBrowserStereoChunkSource(project:Project,signal?:AbortSignal):Promise<StereoChunkSource|null>{
+export async function createBrowserStereoChunkSource(project:Project,signal?:AbortSignal):Promise<(StereoChunkSource&{dispose:()=>void})|null>{
  signal?.throwIfAborted();
  if(!audioWindows(project,0).length)return null;
  if(frames(projectFrames(project)/project.fps)>STEREO_MAX_FRAMES)throw new RangeError('Stereo duration exceeds ten-minute budget');
  const {audioBuffers}=await import('./audio-engine.ts');
  const buffers=await audioBuffers(project);
- signal?.throwIfAborted();
- return createProjectStereoChunkSource(project,async id=>{
+ try{signal?.throwIfAborted();
+ let result=await createProjectStereoChunkSource(project,async id=>{
   const buffer=buffers.get(id);
   if(!buffer)throw new Error('Audio media is not ready');
   return buffer;
  },signal);
+ if(!result){buffers.release();return null;}
+ const {sampleRate,channels,totalFrames}=result;
+ const dispose=()=>{result=null;buffers.release();signal?.removeEventListener('abort',dispose);};
+ signal?.addEventListener('abort',dispose,{once:true});
+ if(signal?.aborted){dispose();signal.throwIfAborted();}
+ return {sampleRate,channels,totalFrames,dispose,readChunk(startFrame,requestSignal){if(!result)throw new Error('Stereo source released');return result.readChunk(startFrame,requestSignal);}};
+ }catch(error){buffers.release();throw error;}
 }

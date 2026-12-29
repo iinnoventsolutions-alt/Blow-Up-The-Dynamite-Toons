@@ -3,23 +3,17 @@ import { panelImagesReady as imagesReady } from './image-readiness';
 import { cameraAt } from './model';
 import { cameraCorners, localPanelStart, type CameraPose } from './camera';
 import type { EraserMatrix, Layer, Panel, Project, Stroke, Scene } from './model';
-const images = new Map<string, HTMLImageElement>();
-const pending = new Map<string, Promise<void>>();
+import {decodedImages as images,retainImageSources} from './image-cache';
 const scratchCanvases = new WeakMap<HTMLCanvasElement, HTMLCanvasElement>();
-/** True only when every embedded image used by this panel has decoded. */
-export function panelImagesReady(panel: Panel): boolean {
-  return imagesReady(panel, images);
+export function panelImagesReady(panel: Panel): boolean { return imagesReady(panel,images); }
+export function retainImages(panels:Panel[],priority:'normal'|'export'='normal'){
+ return retainImageSources(panels.flatMap(panel=>panel.layers.flatMap(l=>[l.image,...l.strokes.filter(s=>s.tool==='image').map(s=>s.source)]).filter((s):s is string=>!!s)),priority);
 }
-export async function preloadImages(panel: Panel): Promise<void> {
-  await Promise.all(panel.layers.flatMap(l=>[l.image,...l.strokes.filter(s=>s.tool==='image').map(s=>s.source)]).filter((source):source is string=>!!source&&!images.has(source)).map(source => {
-    if (!pending.has(source)) pending.set(source, new Promise<void>((resolve, reject) => {
-      const image = new Image();
-      image.onload = () => { images.set(source, image); pending.delete(source); resolve(); };
-      image.onerror = () => { pending.delete(source); reject(new Error('An embedded image could not be decoded.')); };
-      image.src = source;
-    }));
-    return pending.get(source)!;
-  }));
+// Short synchronous paint consumers retain through the next task. Long-lived
+// drawing and export consumers take an explicit lease.
+export async function preloadImages(panel:Panel):Promise<void>{
+ const lease=retainImages([panel]);
+ try{await lease.ready;}finally{setTimeout(lease.release,0);}
 }
 const textureTiles=new Map<string,HTMLCanvasElement>();
 function texturePaint(ctx:CanvasRenderingContext2D,stroke:Stroke):CanvasPattern|string {if(!stroke.texture||stroke.texture==='solid')return stroke.color;const key=`${stroke.color}:${stroke.texture}`;let tile=textureTiles.get(key);if(!tile){tile=document.createElement('canvas');tile.width=tile.height=32;const t=tile.getContext('2d')!;const rgb=[1,3,5].map(i=>parseInt(stroke.color.slice(i,i+2),16));const pixels=t.createImageData(32,32);let seed=1789;for(let i=0;i<1024;i++){seed=(seed*1664525+1013904223)>>>0;pixels.data.set([...rgb,stroke.texture==='chalk'?(seed%5?220:30):60+seed%196],i*4);}t.putImageData(pixels,0,0);textureTiles.set(key,tile);}const pattern=ctx.createPattern(tile,'repeat');pattern?.setTransform(new DOMMatrix().scale(Math.max(.1,stroke.size/32)));return pattern||stroke.color;}
@@ -248,7 +242,7 @@ export function erasedAt(layer:Layer,stroke:Stroke,x:number,y:number):boolean{
  return t.getImageData(0,0,1,1).data[3]===0;
 }
 export function layerCanvas(layer:Layer,project:Project,width=project.width){const canvas=document.createElement('canvas');canvas.width=width;canvas.height=Math.max(1,Math.round(width*project.height/project.width));const ctx=canvas.getContext('2d')!;ctx.scale(width/project.width,canvas.height/project.height);paintLayer(ctx,layer,project);return canvas;}
-export async function flattenLayer(layer:Layer,project:Project):Promise<Layer>{await preloadImages({layers:[layer]} as Panel);if(project.width*project.height>16777216)throw new Error('Bitmap editing supports up to 16 megapixels. Use a smaller project or a Vector layer.');const canvas=layerCanvas(layer,project);return {...layer,kind:'bitmap',image:canvas.toDataURL('image/png'),strokes:[]};}
+export async function flattenLayer(layer:Layer,project:Project):Promise<Layer>{if(project.width*project.height>16777216)throw new Error('Bitmap editing supports up to 16 megapixels. Use a smaller project or a Vector layer.');const lease=retainImages([{layers:[layer]} as Panel]);try{await lease.ready;const canvas=layerCanvas(layer,project);return {...layer,kind:'bitmap',image:canvas.toDataURL('image/png'),strokes:[]};}finally{lease.release();}}
 export function drawPanel(canvas: HTMLCanvasElement, panel: Panel, project: Project, options: { width?: number; transparent?: boolean; camera?: CameraPose; overlay?: Scene; live?: { layerId: string; stroke: Stroke }; drawingMargin?: number } = {}) {
   const margin = options.drawingMargin || 0;
   const width = options.width || Math.min(Math.round(project.width * (1 + 2 * margin)), 2400), height = Math.max(1, Math.round(width * project.height / project.width));

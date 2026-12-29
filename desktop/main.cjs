@@ -70,9 +70,8 @@ app.whenReady().then(async () => {
     const { parseProject } = await import('../src/project-format.js'); const project = parseProject(text);
     let destination = currentPath;
     if (!destination || saveAs === true || path.extname(destination).toLowerCase() !== '.issb') {
-      const result = await dialog.showSaveDialog(win, { defaultPath: destination ? destination.replace(/\.[^.]+$/, '.issb') : `${project.title.replace(/[^a-zA-Z0-9 _-]/g, '').slice(0, 100) || 'Storyboard'}.issb`, filters: [{ name: metadata.name, extensions: ['issb'] }] });
-      if (result.canceled) return null; destination = result.filePath;
-      if (!destination.toLowerCase().endsWith('.issb')) destination += '.issb';
+      destination = await require('./project-save-destination.cjs').selectProjectSaveDestination(dialog, win, { defaultPath: destination ? destination.replace(/\.[^.]+$/, '.issb') : `${project.title.replace(/[^a-zA-Z0-9 _-]/g, '').slice(0, 100) || 'Storyboard'}.issb`, filters: [{ name: metadata.name, extensions: ['issb'] }] });
+      if (!destination) return null;
     }
     await atomicWrite(destination, text); exportProjects.clear(); exportProjects.publish(project); currentPath = destination; await remember(destination);
     return { name: path.basename(destination) };

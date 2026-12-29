@@ -22,14 +22,15 @@ const clone=(p:CameraPose):CameraPose=>({x:p.x,y:p.y,zoom:p.zoom,rotation:p.rota
 export const defaultCamera=(project:Pick<Project,'width'|'height'>):CameraPose=>({x:project.width/2,y:project.height/2,zoom:1,rotation:0});
 const fields=['x','y','zoom','rotation'] as const;
 const interpolate=(a:CameraPose,b:CameraPose,t:number):CameraPose=>Object.fromEntries(fields.map(k=>[k,a[k]+(b[k]-a[k])*t])) as CameraPose;
-const valid=(p:CameraPose)=>fields.every(k=>Number.isFinite(p[k]))&&p.zoom>=.01&&p.zoom<=100&&p.x>=-8192&&p.x<=16384&&p.y>=-8192&&p.y<=16384&&p.rotation>=-36000&&p.rotation<=36000;
+const valid=(p:CameraPose)=>!!p&&fields.every(k=>Number.isFinite(p[k]))&&p.zoom>=.01&&p.zoom<=100&&p.x>=-8192&&p.x<=16384&&p.y>=-8192&&p.y<=16384&&p.rotation>=-36000&&p.rotation<=36000;
 export function resolveSequentialCamera(scene:Scene,project:Pick<Project,'width'|'height'>,config:SequentialCameraScene,panelId:string,localFrame:number){
   const baseline=clone(config.baseline??defaultCamera(project));
   if(!valid(baseline))throw new Error('Invalid sequential camera baseline.');
   let inherited=baseline;
   for(const panel of scene.panels){
-    const state=config.panels[panel.id]??{mode:'inherit' as const};
-    const start=state.mode==='animated'&&state.inPose?clone(state.inPose):clone(inherited);
+    const state=Object.hasOwn(config.panels,panel.id)?config.panels[panel.id]:{mode:'inherit' as const};
+    if(state.mode==='animated'&&state.inPose!==undefined&&!valid(state.inPose))throw new Error('Invalid sequential animated IN pose.');
+    const start=state.mode==='animated'&&state.inPose!==undefined?clone(state.inPose):clone(inherited);
     let at:(frame:number)=>CameraPose=()=>clone(start);
     if(state.mode==='static'||state.mode==='break'){
       if(!valid(state.pose))throw new Error('Invalid sequential static camera pose.');
@@ -40,6 +41,7 @@ export function resolveSequentialCamera(scene:Scene,project:Pick<Project,'width'
       if(keys.some((k,i)=>!Number.isInteger(k.frame)||k.frame<1||k.frame>=panel.duration||![k.x,k.y,k.zoom,k.rotation].every(Number.isFinite)||k.zoom<=0||(i>0&&keys[i-1].frame===k.frame)||!['linear','hold','ease'].includes(k.interpolation)))throw new Error('Invalid sequential camera keyframes.');
       // Frame zero is locked to inherited IN; key poses are relative offsets.
       const frames=[{frame:0,...start,interpolation:'linear' as const},...keys.map(k=>({...k,...applyCameraOffset(start,k)}))];
+      if(frames.some(p=>!valid(p)))throw new Error('Resolved sequential camera pose exceeds camera limits.');
       at=(frame:number)=>{
         const f=Math.max(0,Math.min(panel.duration-1,Math.floor(frame)));
         let i=0;while(i+1<frames.length&&frames[i+1].frame<=f)i++;
