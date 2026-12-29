@@ -6,7 +6,8 @@ const pdf=readFileSync(new URL('../src/pdf-export.ts',import.meta.url),'utf8');
 test('R1 layer eligibility changes cancel temporary drawing state before repaint',()=>{
  assert.match(drawing,/useLayoutEffect\(\(\)=>\{latestPanel.current=panel/);
  assert.match(drawing,/useLayoutEffect\(\(\)=>\{cancel\(\);const eligible/);
- assert.match(drawing,/const cancel=.*draft.current=null.*redraw\(\)/);
+ assert.match(drawing,/const cancel=\(\)=>\{[^}]*clearDraft\(\);[^}]*redraw\(\);\};/);
+ assert.match(drawing,/const clearDraft=\(\)=>\{\s*draft\.current=null;\s*draftLease\.current\?\.release\(\);\s*draftLease\.current=null;\s*\};/);
 });
 test('R1 asynchronous selection and commit reject obsolete panel state',()=>{
  assert.ok(drawing.includes('epoch!==selectionEpoch.current||latestPanel.current!==committed'));
