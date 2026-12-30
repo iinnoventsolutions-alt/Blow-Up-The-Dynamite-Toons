@@ -6,7 +6,7 @@ import {makeProject,makePanel,makeScene,uid} from '../src/model.ts';
 const server=spawn(process.execPath,['desktop/preview.cjs'],{stdio:'ignore'});for(let i=0;i<100;i++){try{if((await fetch('http://127.0.0.1:4317')).ok)break;}catch{}await new Promise(r=>setTimeout(r,100));}
 const browser=await chromium.launch({headless:true,...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{})});const page=await browser.newPage({viewport:{width:1500,height:1000},acceptDownloads:true});page.setDefaultTimeout(10000);const errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());const wait=()=>page.waitForTimeout(180);
 const load=async p=>{await page.locator('input[type=file]').first().setInputFiles({name:'text-playback.issb',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(p))});await wait();};
-const save=async()=>{const pending=page.waitForEvent('download');await page.getByRole('button',{name:'Save project',exact:true}).click();return JSON.parse(await readFile(await (await pending).path(),'utf8'));};
+const save=async()=>{const pending=page.waitForEvent('download');await page.getByRole('button',{name:'Save project',exact:true}).click();const output=JSON.parse(await readFile(await (await pending).path(),'utf8'));await page.getByRole('button',{name:'Save project',exact:true}).waitFor({state:'visible'});return output;};
 
 try{
  await page.goto('http://127.0.0.1:4317');
@@ -22,7 +22,38 @@ try{
  // Drawing and Pitch share the same transition renderer.
  await page.getByRole('button',{name:'Drawing',exact:true}).click();await page.getByRole('button',{name:'Preview transition',exact:true}).click();assert(await page.getByLabel('Storyboard playback preview',{exact:true}).isVisible());assert.equal(await page.locator('.onion-skin-surface').count(),0);await page.getByRole('button',{name:'Pitch',exact:true}).click();assert(await page.getByLabel('Storyboard playback preview',{exact:true}).isVisible());
  saved=await save();await load(saved);assert.equal((await save()).transitions.length,2);await page.locator('.filmstrip .panel-image-button').nth(2).click();assert.equal(await page.getByTitle('Add transition after selected panel',{exact:true}).isEnabled(),false);
- await page.locator('.filmstrip .panel-image-button').first().click();await page.getByTitle('Duplicate selected panel',{exact:true}).click();assert((await page.getByRole('status').innerText()).includes('no longer adjacent'));assert.equal((await save()).transitions.length,1);await page.getByTitle('Undo (⌘/Ctrl Z)',{exact:true}).click();assert.equal((await save()).transitions.length,2);
+ await page.getByRole('button',{name:'Drawing',exact:true}).click();
+
+ const firstPanelId=p.scenes[0].panels[0].id;
+ const firstPanel=page.locator('.filmstrip article[data-panel-id="'+firstPanelId+'"]');
+
+ await firstPanel.locator('.panel-image-button').click();
+ await page.locator('.filmstrip article.selected[data-panel-id="'+firstPanelId+'"]').waitFor();
+
+ const beforeDuplicate=await save();
+
+ await page.getByTitle('Duplicate selected panel',{exact:true}).click();
+
+ const duplicated=await save();
+
+ assert.equal(duplicated.scenes[0].panels.length,3);
+ const copy=duplicated.scenes[0].panels[1];
+ assert.notEqual(copy.id,firstPanelId);
+
+ const expectedTransitions=beforeDuplicate.transitions.map(t=>
+  t.fromId===firstPanelId?{...t,fromId:copy.id}:t
+ );
+
+ assert.deepEqual(duplicated.transitions,expectedTransitions,
+  'Outgoing transition transfers without cloning or losing transitions');
+
+ await page.getByTitle('Undo (⌘/Ctrl Z)',{exact:true}).click();
+
+ const restored=await save();
+ assert.deepEqual(restored,beforeDuplicate,
+  'Undo restores original panels and transitions');
+
+ console.log('PASS A.1: transition boundary transfer and undo');
  await page.locator('.transition-marker').first().click();const duration=page.getByLabel('Duration in seconds',{exact:true});await duration.fill('99');await duration.press('Enter');assert((await page.getByRole('status').innerText()).includes('fit within'));assert.equal((await save()).transitions[0].duration,24);
  await page.setViewportSize({width:1100,height:740});await page.screenshot({path:'test-results/transitions-compact.png'});assert.deepEqual(errors,[]);console.log('PASS transitions: controls/properties, cross-scene markers, delete/undo, four effects, Drawing/Timeline/Pitch rendering, round trip, duplication policy, invalid duration, compact UI.');
 }finally{await browser.close();server.kill();}

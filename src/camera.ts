@@ -37,11 +37,11 @@ export function pastePanelCamera(scene:Scene,panel:Panel,project:Project,clip:Pa
  if(before&&!scene.camera.some(k=>k.frame===start-1))putCameraKey(scene,project,start-1,before);
  if(after&&!scene.camera.some(k=>k.frame===end+1))putCameraKey(scene,project,end+1,after);
 }
-export function resetPanelCamera(scene:Scene,panel:Panel,project:Project){
+export function resetPanelCamera(scene:Scene,panel:Panel,project:Project,resetPose?:CameraPose){
  const start=localPanelStart(scene,panel),end=start+panel.duration-1;
  const before=start>0?cameraAt(scene,start-1,project):null,after=end<sceneFrames(scene)-1?cameraAt(scene,end+1,project):null;
  scene.camera=scene.camera.filter(k=>k.frame<start||k.frame>end);
- const pose={x:project.width/2,y:project.height/2,zoom:1,rotation:0};
+ const pose=resetPose??{x:project.width/2,y:project.height/2,zoom:1,rotation:0};
  putCameraKey(scene,project,start,pose);if(end!==start)putCameraKey(scene,project,end,pose);
  if(before&&!scene.camera.some(k=>k.frame===start-1))putCameraKey(scene,project,start-1,before);
  if(after&&!scene.camera.some(k=>k.frame===end+1))putCameraKey(scene,project,end+1,after);

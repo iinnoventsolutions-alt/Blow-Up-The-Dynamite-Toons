@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { chromium } from 'playwright';
+import { spawn } from 'node:child_process';
+import { makeProject, makePanel, uid } from '../src/model.ts';
+import { convertProjectSettings } from '../src/project-settings.ts';
+
+const server=process.env.APP_URL?null:spawn(process.execPath,['desktop/preview.cjs'],{stdio:'ignore'});
+const url=process.env.APP_URL||'http://127.0.0.1:4317';
+let browser;
+try {
+  for(let i=0;i<100;i++){try{if((await fetch(url)).ok)break;}catch{}await new Promise(r=>setTimeout(r,100));}
+  browser=await chromium.launch({headless:true,...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{})});
+  const page=await browser.newPage({viewport:{width:1100,height:740},acceptDownloads:true});
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.goto(url);
+  const p=makeProject('N3C project settings');
+  const s=p.scenes[0],a=s.panels[0],b=makePanel('Panel 2');
+  s.panels.push(b);
+  a.layers[0].strokes.push({id:uid(),tool:'shape',shape:'rectangle',color:'#123456',fill:'#112233',size:12,points:[[100,200,1],[300,400,1]]});
+  p.schemaVersion=5;s.sequentialCamera={version:1,panels:{[a.id]:{mode:'animated',keys:[{frame:119,x:100,y:30,zoom:1.2,rotation:4,interpolation:'linear'}]}}};
+  p.transitions.push({id:uid(),fromId:a.id,toId:b.id,duration:24,type:'dissolve',direction:'left'});
+  const open=async value=>page.locator('input[type=file]').first().setInputFiles({name:'n3c.issb',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(value))});
+  await open(p);
+  const trigger=page.getByRole('button',{name:'Project Settings',exact:true});
+  const settings=page.getByRole('dialog',{name:'Project Settings',exact:true});
+  const width=settings.getByRole('spinbutton',{name:'Resolution width (px)'});
+  const height=settings.getByRole('spinbutton',{name:'Resolution height (px)'});
+  const fps=settings.getByRole('combobox',{name:'Project frame rate'});
+  const apply=settings.getByRole('button',{name:'Apply Changes'});
+  const heading=async(text)=>page.waitForFunction(text=>document.querySelector('.project-settings-trigger')?.textContent?.includes(text),text);
+  const undoSteps=async(n)=>page.waitForFunction(n=>document.querySelector('.status-bar')?.textContent?.includes(n+' undo steps'),n);
+  await trigger.click();assert(await apply.isDisabled());
+  await width.fill('1280');assert(await apply.isDisabled());assert.match(await settings.getByRole('alert').textContent(),/aspect ratio/);
+  await height.fill('720');await fps.selectOption('30');assert(await apply.isEnabled());
+  await settings.getByRole('button',{name:'Cancel',exact:true}).click();
+  await heading('1920 × 1080 · 24 fps');await undoSteps(0);
+  await page.getByRole('button',{name:'Timeline',exact:true}).click();
+  const timecode=page.getByRole('textbox',{name:'Current playhead timecode'});
+  await timecode.fill('00:02:00');await timecode.press('Enter');
+  await trigger.click();await width.fill('1280');await height.fill('720');await fps.selectOption('30');
+  await apply.click();await settings.waitFor({state:'hidden'});
+  await heading('1280 × 720 · 30 fps');await undoSteps(1);
+  assert.equal(await timecode.inputValue(),'00:02:00');
+  await page.keyboard.press('Control+z');await heading('1920 × 1080 · 24 fps');await undoSteps(0);
+  await page.keyboard.press('Control+Shift+z');await heading('1280 × 720 · 30 fps');await undoSteps(1);
+  const downloaded=page.waitForEvent('download');
+  await page.getByRole('button',{name:'Save project',exact:true}).click();
+  const download=await downloaded;
+  const saved=JSON.parse(await readFile(await download.path(),'utf8'));
+  assert.deepEqual(saved,convertProjectSettings(p,{width:1280,height:720,fps:30}));
+  await page.reload();await open(saved);await heading('1280 × 720 · 30 fps');await undoSteps(0);
+  await trigger.click();await settings.waitFor();await settings.press('Escape');await settings.waitFor({state:'hidden'});
+  assert.deepEqual(errors,[]);
+  console.log('PASS N3C: modal, aspect-ratio rejection, cancellation, combined settings, timecode, undo/redo, download and reopen');
+}finally{await browser?.close();server?.kill();}

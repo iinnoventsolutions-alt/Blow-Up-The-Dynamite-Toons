@@ -5,7 +5,7 @@ const {createIsolatedBrowserIpc}=require('./isolated-browser-ipc.cjs');
 const {createTrustedExportBackend}=require('./isolated-export-backend.cjs');
 const {createIsolatedExportRuntime}=require('./isolated-export-runtime.cjs');
 const {createIsolatedExportOutput}=require('./isolated-export-output.cjs');
-function createIsolatedElectronExportHarness({ipcMain,window,pageURL,windowIsUsable,registry,resourcesPath,sinkFactory,dialog,formatPolicy,enabled=false}={}){
+function createIsolatedElectronExportHarness({ipcMain,window,pageURL,windowIsUsable,registry,resourcesPath,sinkFactory,dialog,exportDestinations,formatPolicy,enabled=false}={}){
  if(!enabled)return Object.freeze({enabled:false,dispose:async()=>{}});
  if(!registry||typeof registry.resolveProject!=='function')throw new TypeError('Trusted project registry required');
  const extended=formatPolicy?.capabilities?.mp4===true&&formatPolicy?.capabilities?.mov===true;
@@ -29,7 +29,7 @@ function createIsolatedElectronExportHarness({ipcMain,window,pageURL,windowIsUsa
   runtime=createIsolatedExportRuntime({ipcMain,window,pageURL,windowIsUsable,enabled:true,startExport,formatPolicy,
    ...(dialog?{saveOutput:async(owner,name,bytes,signal,format)=>{
     if(!output)output=createIsolatedExportOutput({
-     dialog,window,formatPolicy,sessions:{closeOwner:async()=>{}}
+     dialog,window,formatPolicy,exportDestinations,sessions:{closeOwner:async()=>{}}
     });
     return output.save(owner,name,bytes,signal,format);
    }}:{})

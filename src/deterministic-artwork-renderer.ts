@@ -4,7 +4,7 @@
  * No production exporter imports this module. No encoding or audio decoding.
  */
 import type {Project} from './model.ts';
-import {preloadImages} from './render.ts';
+import {retainImages} from './render.ts';
 import {paintPlayback} from './playback-render.ts';
 import {resolveArtworkFrame} from './deterministic-artwork-frame.ts';
 
@@ -28,7 +28,8 @@ export async function renderIsolatedProjectFrame(
   if(typeof document==='undefined')throw new Error('N3.6 requires a browser canvas environment.');
   const {from,to}=frame;
   // Prepare exactly the visible panel(s); a transition needs both.
-  await Promise.all([from,...(to?[to]:[])].map(p=>preloadImages(p)));
+  const lease=retainImages([from,...(to?[to]:[])]);
+  try{await lease.ready;
   signal?.throwIfAborted();
   const canvas=document.createElement('canvas');
   paintPlayback(canvas,project,index,width,[]);
@@ -42,4 +43,5 @@ export async function renderIsolatedProjectFrame(
   if(!pixels)throw new Error('Canvas pixels unavailable.');
   signal?.throwIfAborted();
   return {index,timestampUs:frame.timestampUs,width:output.width,height:output.height,pixels:new Uint8ClampedArray(pixels.data)};
+  }finally{lease.release();}
 }

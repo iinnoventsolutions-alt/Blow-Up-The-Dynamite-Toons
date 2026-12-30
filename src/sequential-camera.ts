@@ -22,14 +22,15 @@ const clone=(p:CameraPose):CameraPose=>({x:p.x,y:p.y,zoom:p.zoom,rotation:p.rota
 export const defaultCamera=(project:Pick<Project,'width'|'height'>):CameraPose=>({x:project.width/2,y:project.height/2,zoom:1,rotation:0});
 const fields=['x','y','zoom','rotation'] as const;
 const interpolate=(a:CameraPose,b:CameraPose,t:number):CameraPose=>Object.fromEntries(fields.map(k=>[k,a[k]+(b[k]-a[k])*t])) as CameraPose;
-const valid=(p:CameraPose)=>fields.every(k=>Number.isFinite(p[k]))&&p.zoom>=.01&&p.zoom<=100&&p.x>=-8192&&p.x<=16384&&p.y>=-8192&&p.y<=16384&&p.rotation>=-36000&&p.rotation<=36000;
+const valid=(p:CameraPose)=>!!p&&fields.every(k=>Number.isFinite(p[k]))&&p.zoom>=.01&&p.zoom<=100&&p.x>=-8192&&p.x<=16384&&p.y>=-8192&&p.y<=16384&&p.rotation>=-36000&&p.rotation<=36000;
 export function resolveSequentialCamera(scene:Scene,project:Pick<Project,'width'|'height'>,config:SequentialCameraScene,panelId:string,localFrame:number){
   const baseline=clone(config.baseline??defaultCamera(project));
   if(!valid(baseline))throw new Error('Invalid sequential camera baseline.');
   let inherited=baseline;
   for(const panel of scene.panels){
-    const state=config.panels[panel.id]??{mode:'inherit' as const};
-    const start=state.mode==='animated'&&state.inPose?clone(state.inPose):clone(inherited);
+    const state=Object.hasOwn(config.panels,panel.id)?config.panels[panel.id]:{mode:'inherit' as const};
+    if(state.mode==='animated'&&state.inPose!==undefined&&!valid(state.inPose))throw new Error('Invalid sequential animated IN pose.');
+    const start=state.mode==='animated'&&state.inPose!==undefined?clone(state.inPose):clone(inherited);
     let at:(frame:number)=>CameraPose=()=>clone(start);
     if(state.mode==='static'||state.mode==='break'){
       if(!valid(state.pose))throw new Error('Invalid sequential static camera pose.');
@@ -40,6 +41,7 @@ export function resolveSequentialCamera(scene:Scene,project:Pick<Project,'width'
       if(keys.some((k,i)=>!Number.isInteger(k.frame)||k.frame<1||k.frame>=panel.duration||![k.x,k.y,k.zoom,k.rotation].every(Number.isFinite)||k.zoom<=0||(i>0&&keys[i-1].frame===k.frame)||!['linear','hold','ease'].includes(k.interpolation)))throw new Error('Invalid sequential camera keyframes.');
       // Frame zero is locked to inherited IN; key poses are relative offsets.
       const frames=[{frame:0,...start,interpolation:'linear' as const},...keys.map(k=>({...k,...applyCameraOffset(start,k)}))];
+      if(frames.some(p=>!valid(p)))throw new Error('Resolved sequential camera pose exceeds camera limits.');
       at=(frame:number)=>{
         const f=Math.max(0,Math.min(panel.duration-1,Math.floor(frame)));
         let i=0;while(i+1<frames.length&&frames[i+1].frame<=f)i++;
@@ -63,7 +65,7 @@ export function enableSequentialCameraStorage(project:Project,sceneId:string):Pr
   if(!scene)throw new Error('Scene not found.');
   if(scene.camera.length||scene.panels.some(p=>p.staticCamera))throw new Error('Legacy camera data requires visual-preserving conversion before enabling sequential storage.');
   const next=structuredClone(project);
-  next.schemaVersion=5;
+  if(next.schemaVersion===4)next.schemaVersion=5;
   const target=next.scenes.find(s=>s.id===sceneId)!;
   target.sequentialCamera??={version:1,panels:{}};
   return next;
@@ -111,7 +113,7 @@ export function migrateVisuallyEquivalentLegacyCamera(project:Project,sceneId:st
   const candidate:SequentialCameraScene={baseline:clone(first),panels:{}};
   const check=compareLegacyCameraFrames(project,sceneId,candidate);
   if(!check.equivalent)return {safe:false,reason:check.reason,framesChecked:check.framesChecked};
-  const next=structuredClone(project);next.schemaVersion=5;
+  const next=structuredClone(project);if(next.schemaVersion===4)next.schemaVersion=5;
   const target=next.scenes.find(s=>s.id===sceneId)!;
   target.sequentialCamera={version:1,...candidate};
   // Preserve original legacy keys for fallback and historical fidelity.
@@ -128,7 +130,7 @@ export function resolveCompatibleCamera(project:Project,sceneId:string,panelId:s
  const panel=scene.panels[panelIndex];
  const frame=Math.max(0,Math.min(panel.duration-1,Math.floor(localFrame)));
  if(scene.sequentialCamera){
-  if(project.schemaVersion!==5)throw new Error('Sequential camera requires schema 5.');
+  if(project.schemaVersion<5)throw new Error('Sequential camera requires schema 5.');
   const result=resolveSequentialCamera(scene,project,scene.sequentialCamera,panelId,frame);
   return {...result,engine:'sequential' as const};
  }
@@ -143,7 +145,7 @@ export function resolveCompatibleCamera(project:Project,sceneId:string,panelId:s
 /** First-panel IN editing preserves all existing absolute animated key poses. */
 export function setSequentialFirstPanelIn(project:Project,sceneId:string,panelId:string,pose:CameraPose):Project {
  const scene=project.scenes.find(s=>s.id===sceneId);
- if(!scene?.sequentialCamera||project.schemaVersion!==5)throw new Error('Sequential camera storage is not enabled.');
+ if(!scene?.sequentialCamera||project.schemaVersion<5)throw new Error('Sequential camera storage is not enabled.');
  if(scene.panels[0]?.id!==panelId)throw new Error('Only the first panel of a scene has an editable IN.');
  if(!valid(pose))throw new Error('Invalid sequential camera IN pose.');
  // Keep every animated key at its previous absolute pose when the first IN changes.
@@ -161,7 +163,7 @@ export function setSequentialFirstPanelIn(project:Project,sceneId:string,panelId
  * Frame zero is inherited and never stored as an editable key. */
 export function setSequentialCameraOut(project:Project,sceneId:string,panelId:string,target:CameraPose):Project {
   const scene=project.scenes.find(s=>s.id===sceneId);
-  if(!scene?.sequentialCamera || project.schemaVersion!==5)throw new Error('Sequential camera storage is not enabled.');
+  if(!scene?.sequentialCamera || project.schemaVersion<5)throw new Error('Sequential camera storage is not enabled.');
   const panel=scene.panels.find(p=>p.id===panelId);
   if(!panel || panel.duration<2)throw new Error('Animated OUT requires a panel of at least two frames.');
   if(!valid(target))throw new Error('Invalid sequential camera OUT pose.');
@@ -188,7 +190,7 @@ export function setSequentialCameraOut(project:Project,sceneId:string,panelId:st
 /** Set a static panel camera without changing the inherited upstream camera. */
 export function setSequentialStaticCamera(project:Project,sceneId:string,panelId:string,pose:CameraPose):Project {
  const scene=project.scenes.find(s=>s.id===sceneId);
- if(!scene?.sequentialCamera||project.schemaVersion!==5)throw new Error('Sequential camera storage is not enabled.');
+ if(!scene?.sequentialCamera||project.schemaVersion<5)throw new Error('Sequential camera storage is not enabled.');
  if(!scene.panels.some(p=>p.id===panelId))throw new Error('Panel not found.');
  if(!valid(pose))throw new Error('Invalid static camera pose.');
  const current=scene.sequentialCamera.panels[panelId];
@@ -203,7 +205,7 @@ export function setSequentialStaticCamera(project:Project,sceneId:string,panelId
  * The first panel's editable IN and OUT both begin at its current static pose. */
 export function enableSequentialPanelAnimation(project:Project,sceneId:string,panelId:string):Project {
  const scene=project.scenes.find(s=>s.id===sceneId);
- if(!scene?.sequentialCamera||project.schemaVersion!==5)throw new Error('Sequential camera storage is not enabled.');
+ if(!scene?.sequentialCamera||project.schemaVersion<5)throw new Error('Sequential camera storage is not enabled.');
  const panel=scene.panels.find(p=>p.id===panelId);
  if(!panel||panel.duration<2)throw new Error('Camera animation requires a panel of at least two frames.');
  const existing=scene.sequentialCamera.panels[panelId];
@@ -223,7 +225,7 @@ export function enableSequentialPanelAnimation(project:Project,sceneId:string,pa
 /** Intermediate camera keys reuse the existing panel-relative sequential animation model. */
 export function setSequentialIntermediateKey(project:Project,sceneId:string,panelId:string,frame:number,pose?:CameraPose):Project {
  const scene=project.scenes.find(s=>s.id===sceneId);
- if(!scene?.sequentialCamera||project.schemaVersion!==5)throw new Error('Sequential camera storage is not enabled.');
+ if(!scene?.sequentialCamera||project.schemaVersion<5)throw new Error('Sequential camera storage is not enabled.');
  const panel=scene.panels.find(p=>p.id===panelId);
  if(!panel||!Number.isInteger(frame)||frame<=0||frame>=panel.duration-1)throw new Error('Intermediate key must be strictly between IN and OUT.');
  const state=scene.sequentialCamera.panels[panelId];
@@ -240,7 +242,7 @@ export function setSequentialIntermediateKey(project:Project,sceneId:string,pane
 }
 export function deleteSequentialIntermediateKey(project:Project,sceneId:string,panelId:string,frame:number):Project {
  const scene=project.scenes.find(s=>s.id===sceneId);
- if(!scene?.sequentialCamera||project.schemaVersion!==5)throw new Error('Sequential camera storage is not enabled.');
+ if(!scene?.sequentialCamera||project.schemaVersion<5)throw new Error('Sequential camera storage is not enabled.');
  const panel=scene.panels.find(p=>p.id===panelId);
  if(!panel||!Number.isInteger(frame)||frame<=0||frame>=panel.duration-1)throw new Error('Cannot delete inherited IN or final OUT.');
  const state=scene.sequentialCamera.panels[panelId];
