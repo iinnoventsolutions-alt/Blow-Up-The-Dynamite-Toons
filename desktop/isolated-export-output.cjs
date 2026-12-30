@@ -4,7 +4,7 @@ const {isEncodedArtifact,inspectEncodedArtifact}=require('./isolated-encoded-art
 const path=require('node:path');
 const crypto=require('node:crypto');
 const {constants}=require('node:fs');
-function createIsolatedExportOutput({dialog,window,sessions,writeFs=fs,formatPolicy}={}){
+function createIsolatedExportOutput({dialog,window,sessions,writeFs=fs,formatPolicy,exportDestinations}={}){
  if(!dialog||typeof dialog.showSaveDialog!=='function'||!sessions||typeof sessions.closeOwner!=='function')throw new TypeError('Output dependencies required');
  let closed=false;
  const active=new Set();
@@ -24,7 +24,10 @@ function createIsolatedExportOutput({dialog,window,sessions,writeFs=fs,formatPol
   active.add(operation);
   let staging;
   try{
-   const result=await dialog.showSaveDialog(window,{defaultPath:outputName,filters:[{name:format==='webm'?'WebM Video':format==='mp4'?'MP4 Video':'QuickTime Movie',extensions:[format]}]});
+   const defaultPath=exportDestinations?await exportDestinations.suggest(outputName):outputName;
+   if(closed||operation.controller.signal.aborted)throw new Error('Export window closed');
+   signal.throwIfAborted();
+   const result=await dialog.showSaveDialog(window,{defaultPath,filters:[{name:format==='webm'?'WebM Video':format==='mp4'?'MP4 Video':'QuickTime Movie',extensions:[format]}]});
    if(closed||operation.controller.signal.aborted)throw new Error('Export window closed');
    signal.throwIfAborted();
    if(result.canceled||!result.filePath)return null;
@@ -35,6 +38,7 @@ function createIsolatedExportOutput({dialog,window,sessions,writeFs=fs,formatPol
     if(closed||operation.controller.signal.aborted)throw new Error('Export window closed');
     signal.throwIfAborted();
     await writeFs.copyFile(source,destination,constants.COPYFILE_EXCL);
+    await exportDestinations?.remember(destination);
     return destination;
    }
    staging=path.join(path.dirname(destination),'.'+crypto.randomUUID()+'.'+format+'.tmp');
@@ -43,7 +47,8 @@ function createIsolatedExportOutput({dialog,window,sessions,writeFs=fs,formatPol
    signal.throwIfAborted();
    // EXCL avoids silently overwriting a file changed since the dialog selection.
    await writeFs.copyFile(staging,destination,constants.COPYFILE_EXCL);
-   return destination;
+   await exportDestinations?.remember(destination);
+    return destination;
   }finally{
    try{if(staging)await writeFs.rm(staging,{force:true})}finally{active.delete(operation)}
   }

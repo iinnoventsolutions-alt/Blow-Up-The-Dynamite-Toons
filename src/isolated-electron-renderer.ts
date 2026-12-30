@@ -19,13 +19,13 @@ export interface IsolatedBrowserChannel {
 }
 export function attachIsolatedStoryboardRenderer(channel:IsolatedBrowserChannel,getProject:()=>Project|null,enableStereo=false,getCache?: (project:Project)=>StaticFrameCache|undefined){
  let closed=false;
- let stereo:StereoChunkSource|null=null,stereoProject:Project|null=null,next=0,stereoBusy=false;
+ let stereo:(StereoChunkSource&{dispose:()=>void})|null=null,stereoProject:Project|null=null,next=0,stereoBusy=false;
  let stereoSession:string|undefined,stereoController:AbortController|undefined;
  const controllers=new Set<AbortController>();
  const unsubscribe=channel.onRequest(request=>{
   if(enableStereo===true&&!closed&&request?.kind==='stereo-cancel'){
    if(typeof request.sessionId==='string'&&request.sessionId===stereoSession){
-    stereoController?.abort();stereo=null;stereoProject=null;stereoSession=undefined;
+    stereoController?.abort();stereo?.dispose();stereo=null;stereoProject=null;stereoSession=undefined;
    }
    return;
   }
@@ -43,7 +43,7 @@ export function attachIsolatedStoryboardRenderer(channel:IsolatedBrowserChannel,
     if(!project)throw new Error('No active storyboard project');
     const data=request.kind==='stereo-begin'
      ?await (async()=>{
-       stereo=null;stereoProject=null;next=0;stereoSession=request.sessionId;
+       stereo?.dispose();stereo=null;stereoProject=null;next=0;stereoSession=request.sessionId;
        const expected=Math.round(projectFrames(project)/project.fps*capacity.SAMPLE_RATE);
        if(request.totalFrames!==expected||expected<1||expected>capacity.LEGACY_MAX_FRAMES)throw new RangeError('Invalid stereo duration');
        const {createBrowserStereoChunkSource}=await import('./deterministic-stereo-audio.ts');
@@ -57,7 +57,7 @@ export function attachIsolatedStoryboardRenderer(channel:IsolatedBrowserChannel,
      ?(()=>{
        if(request.sessionId!==stereoSession||!stereo||stereoProject!==project||request.startFrame!==next)throw new Error('Invalid stereo sequence');
        const chunk=stereo.readChunk(next,controller.signal);next+=chunk.frameCount;
-       if(next===stereo.totalFrames){stereo=null;stereoProject=null;}
+       if(next===stereo.totalFrames){stereo?.dispose();stereo=null;stereoProject=null;}
        return chunk;
       })()
      :request.kind==='frame'
@@ -85,12 +85,12 @@ export function attachIsolatedStoryboardRenderer(channel:IsolatedBrowserChannel,
      :await (async()=>{const {mixProjectAudioInBrowser}=await import('./deterministic-project-audio.ts');return mixProjectAudioInBrowser(project,controller.signal)})();
     if(!closed&&!controller.signal.aborted)channel.reply({token:request.token,kind:request.kind,sessionId:request.sessionId,data});
    }catch{
-    if(isStereo){stereo=null;stereoProject=null;}
+    if(isStereo){stereo?.dispose();stereo=null;stereoProject=null;}
     // Fail promptly through the existing authenticated main-side error channel.
     // Do not expose internal exception details or project data.
     if(!closed&&!controller.signal.aborted)channel.reply({token:request.token,kind:request.kind,sessionId:request.sessionId,data:null,error:'Export renderer failed'});
    }finally{controllers.delete(controller);if(isStereo){stereoBusy=false;stereoController=undefined}}
   })();
  });
- return ()=>{if(closed)return;closed=true;stereo=null;stereoProject=null;unsubscribe();for(const controller of controllers)controller.abort();controllers.clear()};
+ return ()=>{if(closed)return;closed=true;stereo?.dispose();stereo=null;stereoProject=null;unsubscribe();for(const controller of controllers)controller.abort();controllers.clear()};
 }

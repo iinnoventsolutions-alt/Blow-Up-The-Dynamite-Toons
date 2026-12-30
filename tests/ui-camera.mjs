@@ -328,7 +328,13 @@ try{
  await page.getByRole('button',{name:'Reset camera for selected panel'}).click();await wait();
  const cameraAfterReset=await save();
  assertSamePoses(sourcePoses(cameraAfterReset),beforeSourcePoses,'Reset preserves source panel camera motion');
- assert.equal(cameraAfterReset.scenes[0].camera.find(k=>k.frame===destinationEnd)?.zoom,1,'Reset restores neutral destination zoom');
+ const inheritedResetPose=cameraAt(cameraBeforeCopy.scenes[0],sourceEnd,cameraBeforeCopy);
+ for(const frame of [destinationStart,destinationEnd]){
+  const resetPose=cameraAt(cameraAfterReset.scenes[0],frame,cameraAfterReset);
+  for(const field of ['x','y','zoom','rotation']){
+   assert(Math.abs(resetPose[field]-inheritedResetPose[field])<1e-8,'Reset restores inherited OUT pose: '+field);
+  }
+ }
  await page.getByTitle('Undo (⌘/Ctrl Z)',{exact:true}).click();await wait();
  assert.deepEqual((await save()).scenes[0].camera,cameraAfterPaste.scenes[0].camera,'Undo restores pasted camera');
  await page.getByTitle('Redo (⌘/Ctrl Shift Z)',{exact:true}).click();await wait();

@@ -1,4 +1,4 @@
-import { uid, type Layer, type Panel, type Point, type Stroke } from './model.ts';
+import { uid, type Layer, type Panel, type Point, type Stroke, type EraserMatrix } from './model.ts';
 export type Tool = 'select' | 'brush' | 'pencil' | 'contour' | 'pencil-editor' | 'text' | 'eraser' | 'bucket' | 'shape' | 'picker' | 'hand' | 'camera' | 'select-color' | 'rotate-view' | 'zoom';
 export type ToolOptions = { selectionMode: 'individual' | 'rectangle' | 'lasso'; selectionScope: 'active' | 'visible'; smoothing: number; opacity: number; pressure: boolean; minSize: number; texture: 'solid' | 'graphite' | 'chalk'; cap: 'round' | 'butt' | 'square'; capStart: 'round' | 'butt' | 'square'; capEnd: 'round' | 'butt' | 'square'; join: 'round' | 'bevel' | 'miter'; shape: 'rectangle' | 'ellipse' | 'line'; filled: boolean; fillColor: string; gap: number; tolerance: number; fillReference: 'active' | 'visible'; font: string; fontSize: number; bold: boolean; italic: boolean; align: 'left' | 'center' | 'right'; tracking: number; lineSpacing: number; indent: number; autoKern: boolean; text: string };
 export const defaultToolOptions: ToolOptions = { selectionMode:'individual',selectionScope:'active',smoothing:2,opacity:1,pressure:true,minSize:.1,texture:'solid',cap:'round',capStart:'round',capEnd:'round',join:'round',shape:'rectangle',filled:false,fillColor:'#ff8a18',gap:0,tolerance:20,fillReference:'active',font:'Arial',fontSize:48,bold:false,italic:false,align:'left',tracking:0,lineSpacing:1.2,indent:0,autoKern:true,text:'Text' };
@@ -75,5 +75,59 @@ export function transformStroke(stroke:Stroke, cx:number,cy:number,sx:number,sy:
  if(stroke.outline)out.outline=stroke.outline.map(point);return out;
 }
 export function selectionBounds(panel:Panel,selected:Selected[]) {const boxes=selected.flatMap(s=>{const l=panel.layers.find(l=>l.id===s.layerId),stroke=l?.strokes.find(p=>p.id===s.id);return stroke?[bounds(stroke)]:[];});if(!boxes.length)return null;const x=Math.min(...boxes.map(b=>b.x)),y=Math.min(...boxes.map(b=>b.y));return {x,y,width:Math.max(...boxes.map(b=>b.x+b.width))-x,height:Math.max(...boxes.map(b=>b.y+b.height))-y};}
-export function editSelected(panel:Panel,selected:Selected[],fn:(s:Stroke)=>Stroke|null) {for(const l of panel.layers){if(l.locked||!l.visible)continue;const ids=new Set(selected.filter(s=>s.layerId===l.id).map(s=>s.id));l.strokes=l.strokes.flatMap(s=>{if(!ids.has(s.id))return[s];const result=fn(s);return result?[result]:[];});}}
+export const identityEraseMatrix = ():EraserMatrix => [1,0,0,1,0,0];
+export function artworkMatrix(cx:number,cy:number,sx:number,sy:number,dx:number,dy:number,angle=0):EraserMatrix {
+ const c=Math.cos(angle),s=Math.sin(angle),a=sx*c,b=sx*s,e=-sy*s,d=sy*c;
+ return [a,b,e,d,cx+dx-a*cx-e*cy,cy+dy-b*cx-d*cy];
+}
+export function composeEraseMatrix(left:EraserMatrix,right:EraserMatrix):EraserMatrix {
+ const [a,b,c,d,e,f]=left,[g,h,i,j,k,l]=right;
+ return [a*g+c*h,b*g+d*h,a*i+c*j,b*i+d*j,a*k+c*l+e,b*k+d*l+f];
+}
+export function isIdentityEraseMatrix(m:EraserMatrix) {return m[0]===1&&m[1]===0&&m[2]===0&&m[3]===1&&m[4]===0&&m[5]===0;}
+export function eraserApplies(eraser:Stroke,id:string) {
+ return eraser.tool==='eraser'&&(!eraser.eraseTargets||eraser.eraseTargets.includes(id));
+}
+export function eraserMatrix(eraser:Stroke,id:string):EraserMatrix {
+ return eraser.eraseTransforms?.find(target=>target.id===id)?.matrix??identityEraseMatrix();
+}
+/** Update masks for selected pre-existing objects only; erasers after a later
+ * object never apply to that object. Preserve the original chronological
+ * composite for all other objects, including a layer's embedded background. */
+export function transformSelected(panel:Panel,selected:Selected[],cx:number,cy:number,sx:number,sy:number,dx:number,dy:number,angle=0) {
+ const matrix=artworkMatrix(cx,cy,sx,sy,dx,dy,angle);
+ if(isIdentityEraseMatrix(matrix))return;
+ for(const l of panel.layers){
+  if(l.locked||!l.visible||l.kind==='bitmap')continue;
+  const ids=new Set(selected.filter(s=>s.layerId===l.id).map(s=>s.id));
+  const earlier:string[]=[];
+  for(const s of l.strokes){
+   if(s.tool!=='eraser'){if(ids.has(s.id))earlier.push(s.id);continue;}
+   const targets=earlier.filter(id=>eraserApplies(s,id));
+   if(!targets.length)continue;
+   const overrides=new Map((s.eraseTransforms??[]).map(t=>[t.id,t.matrix]));
+   for(const id of targets){
+    const next=composeEraseMatrix(matrix,overrides.get(id)??identityEraseMatrix());
+    if(isIdentityEraseMatrix(next))overrides.delete(id);else overrides.set(id,next);
+   }
+   s.eraseTransforms=Array.from(overrides,([id,matrix])=>({id,matrix}));
+  }
+ }
+ editSelected(panel,selected,s=>transformStroke(s,cx,cy,sx,sy,dx,dy,angle));
+}
+export function editSelected(panel:Panel,selected:Selected[],fn:(s:Stroke)=>Stroke|null) {
+ for(const l of panel.layers){
+  if(l.locked||!l.visible)continue;
+  const ids=new Set(selected.filter(s=>s.layerId===l.id).map(s=>s.id)),removed=new Set<string>();
+  l.strokes=l.strokes.flatMap(s=>{
+   if(!ids.has(s.id)||s.tool==='eraser')return[s];
+   const result=fn(s);if(!result)removed.add(s.id);return result?[result]:[];
+  });
+  if(removed.size)l.strokes=l.strokes.filter(s=>{
+   if(s.eraseTransforms)s.eraseTransforms=s.eraseTransforms.filter(t=>!removed.has(t.id));
+   if(s.eraseTargets){s.eraseTargets=s.eraseTargets.filter(id=>!removed.has(id));if(!s.eraseTargets.length)return false;}
+   return true;
+  });
+ }
+}
 export const cloneArtwork=(stroke:Stroke)=>({...structuredClone(stroke),id:uid()});

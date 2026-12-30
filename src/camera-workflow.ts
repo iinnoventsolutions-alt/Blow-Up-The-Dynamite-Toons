@@ -26,7 +26,12 @@ export function resetCameraScope(
       targetScene.camera = [];
       for (const p of targetScene.panels) delete p.staticCamera;
     } else if (scope === 'panel') {
-      resetPanelCamera(targetScene, targetPanel, next);
+      const index=scene.panels.findIndex(p => p.id === panelId);
+      const previous=index>0?scene.panels[index-1]:null;
+      const inherited=previous
+        ? resolveCompatibleCamera(project,sceneId,previous.id,previous.duration-1).outPose
+        : neutral;
+      resetPanelCamera(targetScene, targetPanel, next, inherited);
     } else {
       const key = targetScene.camera.find(k => k.frame === sceneFrame);
       if (!key) throw new Error('Select an existing keyframe to reset.');
@@ -48,7 +53,9 @@ export function resetCameraScope(
       camera.baseline = neutral;
       delete camera.panels[panelId];
     } else {
-      camera.panels[panelId] = {mode: 'break', pose: neutral};
+      // Removing panel-owned keys restores live inheritance from the preceding
+      // panel's effective OUT, not an independent default-camera break.
+      delete camera.panels[panelId];
     }
     // Check every downstream inherited pose before committing.
     for (const p of target.panels) resolveCompatibleCamera(next, sceneId, p.id, p.duration - 1);

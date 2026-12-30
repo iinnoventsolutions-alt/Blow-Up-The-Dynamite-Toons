@@ -1,6 +1,6 @@
 {
   "name": "innovent-storyboard",
-  "version": "1.1.24",
+  "version": "1.5.27",
   "private": true,
   "description": "IInnovent Professional Storyboard",
   "type": "module",
@@ -43,7 +43,8 @@
         "role": "Editor"
       }
     ],
-    "afterPack": "./scripts/production-ffmpeg-afterpack.cjs"
+    "afterPack": "./scripts/production-ffmpeg-afterpack.cjs",
+    "buildVersion": "102"
   },
   "dependencies": {
     "jspdf": "^4.2.1",
@@ -53,7 +54,7 @@
   "devDependencies": {
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "electron": "^44.7.0",
+    "electron": "44.13.3",
     "electron-builder": "26.17.0",
     "playwright": "^1.64.0",
     "typescript": "^7.0.2",
@@ -63,10 +64,9 @@
     "node": ">=24"
   },
   "issb": {
-    "version": "1.1.24",
-    "build": "12132026.0112",
-    "buildFormat": "MMDDYYYY.HH24MI",
-    "buildTimezone": "America/New_York"
+    "version": "1.5.27",
+    "build": "102",
+    "buildFormat": "integer"
   },
   "overrides": {
     "@electron/get": "5.1.0",

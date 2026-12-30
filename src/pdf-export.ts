@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
-import { cameraAt, sceneFrames, timecode, type Project } from './model';
-import { localPanelStart, cameraCorners } from './camera';
+import { sceneFrames, timecode, type Project, type Transition } from './model';
+import { cameraCorners } from './camera';
+import { pdfPanelCameraMotion, pdfPanelStartPose, pdfCameraPresentation } from './pdf-camera-motion';
 import { drawPanel, preloadImages } from './render';
 import { pdfEntries, pdfGeometry, normalizePdfSettings, type PdfSettings, type PdfRange } from './pdf-settings';
 import { PRODUCT_NAME } from './build-info';
@@ -14,7 +15,7 @@ const yieldUI=()=>new Promise<void>(r=>setTimeout(r,0));
 function check(signal:AbortSignal){if(signal.aborted)throw new Error('PDF export cancelled.');}
 type Entry=ReturnType<typeof pdfEntries>[number];
 type CaptionSection={heading:string;lines:string[]};
-type Slot={entry:Entry;sections:CaptionSection[];continued:boolean};
+type Slot={entry:Entry;sections:CaptionSection[];continued:boolean;transition?:Transition};
 type Box={x:number;y:number;w:number;h:number};
 function fit(width:number,height:number,b:Box){const scale=Math.min(b.w/width,b.h/height);return {x:b.x+(b.w-width*scale)/2,y:b.y+(b.h-height*scale)/2,w:width*scale,h:height*scale};}
 function slotBoxes(s:PdfSettings,x:number,y:number,w:number,h:number){
@@ -29,8 +30,6 @@ function captionSections(doc:jsPDF,entry:Entry,project:Project,s:PdfSettings,wid
  for(const key of ['dialogue','action','notes','slugging'] as const)if(s[key]&&entry.panel[key].trim()){
   result.push({heading:({dialogue:'Dialogue',action:'Action',notes:'Notes',slugging:'Slugging'})[key],lines:doc.splitTextToSize(entry.panel[key],width) as string[]});
  }
- const t=s.transitions&&project.transitions.find(t=>t.fromId===entry.panel.id);
- if(t)result.push({heading:'Transition',lines:doc.splitTextToSize(t.type.replaceAll('-',' ')+' · '+t.direction+' · '+timecode(t.duration,project.fps),width)});
  return result;
 }
 function captionSlots(entry:Entry,sections:CaptionSection[],height:number,lineHeight:number):Slot[]{
@@ -49,13 +48,15 @@ function captionSlots(entry:Entry,sections:CaptionSection[],height:number,lineHe
  return slots;
 }
 function pictureCanvas(entry:Entry,project:Project,s:PdfSettings,box:Box){
- const canvas=document.createElement('canvas'),start=localPanelStart(entry.scene,entry.panel),end=start+entry.panel.duration-1;
+ const canvas=document.createElement('canvas');
  // Limit raster allocation for extreme project aspect ratios; fit to the print box.
  const width=Math.max(1,Math.round(Math.min(box.w*s.dpi/72,box.h*s.dpi/72*project.width/project.height,4096)));
- drawPanel(canvas,entry.panel,project,{width,camera:s.imageMode==='camera'?cameraAt(entry.scene,start,project):undefined});
- if(s.imageMode!=='movement'||!entry.scene.camera.length)return canvas;
- const frames=[...new Set([start,end,...entry.scene.camera.filter(k=>k.frame>start&&k.frame<end).map(k=>k.frame),...Array.from({length:17},(_,i)=>Math.round(start+(end-start)*i/16))])].sort((a,b)=>a-b);
- const poses=frames.map(f=>cameraAt(entry.scene,f,project));
+ drawPanel(canvas,entry.panel,project,{width,camera:s.imageMode==='camera'?pdfPanelStartPose(project,entry.scene.id,entry.panel.id):undefined});
+ if(s.imageMode!=='movement')return canvas;
+ const motion=pdfPanelCameraMotion(project,entry.scene.id,entry.panel.id);
+ const presentation=pdfCameraPresentation(project,motion);
+ if(presentation==='default')return canvas;
+ const poses=presentation==='static'?[motion.poses[0]]:motion.poses;
  const corners=poses.map(p=>cameraCorners(p,project));
  const points=corners.flat(),minX=Math.min(0,...points.map(p=>p[0])),minY=Math.min(0,...points.map(p=>p[1])),maxX=Math.max(project.width,...points.map(p=>p[0])),maxY=Math.max(project.height,...points.map(p=>p[1]));
  const pad=Math.max(project.width,project.height)*.025,bounds={x:minX-pad,y:minY-pad,w:maxX-minX+2*pad,h:maxY-minY+2*pad};
@@ -64,9 +65,9 @@ function pictureCanvas(entry:Entry,project:Project,s:PdfSettings,box:Box){
  const ctx=result.getContext('2d')!;ctx.fillStyle='white';ctx.fillRect(0,0,result.width,result.height);ctx.scale(scale,scale);ctx.translate(-bounds.x,-bounds.y);ctx.drawImage(canvas,0,0,project.width,project.height);
  ctx.lineWidth=Math.max(.6*s.dpi/72/scale,project.width/450);
  const first=corners[0],last=corners.at(-1)!;
- ctx.strokeStyle='#8c90db';for(let i=0;i<4;i++){ctx.beginPath();corners.forEach((c,n)=>n?ctx.lineTo(...c[i]):ctx.moveTo(...c[i]));ctx.stroke();}
+ ctx.strokeStyle='#8c90db';if(presentation==='animated')for(let i=0;i<4;i++){ctx.beginPath();corners.forEach((c,n)=>n?ctx.lineTo(...c[i]):ctx.moveTo(...c[i]));ctx.stroke();}
  const same=first.every((p,i)=>Math.hypot(p[0]-last[i][0],p[1]-last[i][1])<.01);
- (same?[first]:[first,last]).forEach((c,i)=>{ctx.strokeStyle=ctx.fillStyle=i?'#d93237':'#159447';ctx.beginPath();c.forEach((p,n)=>n?ctx.lineTo(...p):ctx.moveTo(...p));ctx.closePath();ctx.stroke();const z=3*s.dpi/72/scale;c.forEach(([x,y])=>ctx.fillRect(x-z/2,y-z/2,z,z));ctx.font=7*s.dpi/72/scale+'px sans-serif';const label=same?'IN / OUT':i?'OUT':'IN';const tx=Math.max(bounds.x+z,Math.min(bounds.x+bounds.w-ctx.measureText(label).width-z,c[0][0]+z)),ty=Math.max(bounds.y+z*3,Math.min(bounds.y+bounds.h-z,c[0][1]+z*3));ctx.fillText(label,tx,ty);});
+ (same?[first]:[first,last]).forEach((c,i)=>{ctx.strokeStyle=ctx.fillStyle=i?'#d93237':'#159447';ctx.beginPath();c.forEach((p,n)=>n?ctx.lineTo(...p):ctx.moveTo(...p));ctx.closePath();ctx.stroke();const z=3*s.dpi/72/scale;c.forEach(([x,y])=>ctx.fillRect(x-z/2,y-z/2,z,z));ctx.font=7*s.dpi/72/scale+'px sans-serif';const label=presentation==='static'?'Camera':same?'IN / OUT':i?'OUT':'IN';const tx=Math.max(bounds.x+z,Math.min(bounds.x+bounds.w-ctx.measureText(label).width-z,c[0][0]+z)),ty=Math.max(bounds.y+z*3,Math.min(bounds.y+bounds.h-z,c[0][1]+z*3));ctx.fillText(label,tx,ty);});
  return result;
 }
 export async function createStoryboardPdf(project:Project,raw:PdfSettings,range:PdfRange,signal:AbortSignal,progress:(n:number)=>void=()=>{}){
@@ -81,6 +82,9 @@ export async function createStoryboardPdf(project:Project,raw:PdfSettings,range:
   for(const slot of captionSlots(entry,sections,boxes.caption.h,s.fontSize*1.35)){
    if(page.length===g.rows*g.cols)flush();page.push(slot);if(pages.length>500)throw new Error('PDF exceeds 500 pages. Choose a smaller export range.');
   }
+  const next=entries[entries.indexOf(entry)+1];
+  const transition=s.transitions&&next&&project.transitions.find(t=>t.fromId===entry.panel.id&&t.toId===next.panel.id);
+  if(transition){if(page.length===g.rows*g.cols)flush();page.push({entry,sections:[],continued:false,transition});}
  }flush();
  if(pages.length+(s.cover?1:0)>500)throw new Error('PDF exceeds 500 pages. Choose a smaller export range.');
  const textContent=[project.subtitle,...entries.flatMap(e=>[e.scene.name,e.panel.name,...(['dialogue','action','notes','slugging'] as const).filter(k=>s[k]).map(k=>e.panel[k])])].join('');
@@ -124,6 +128,31 @@ export async function createStoryboardPdf(project:Project,raw:PdfSettings,range:
   for(let i=0;i<pages[p].length;i++){
    check(signal);const slot=pages[p][i],{entry}=slot,x=s.margin+(i%g.cols)*(g.cw+g.gap),y=g.top+Math.floor(i/g.cols)*(g.ch+g.gap),b=slotBoxes(s,x,y,g.cw,g.ch);
    doc.setTextColor('#172b43');doc.setDrawColor('#687584');doc.setLineWidth(.5);
+   if(slot.transition){
+    const t=slot.transition,name=({dissolve:'Dissolve','edge-wipe':'Edge wipe','clock-wipe':'Clock wipe',slide:'Slide'})[t.type];
+    const hw=b.header.w*.75;
+    doc.rect(b.header.x,b.header.y,hw,b.header.h);doc.rect(b.header.x+hw,b.header.y,b.header.w-hw,b.header.h);
+    doc.setFont('Storyboard','normal');doc.setFontSize(8);
+    doc.text(short(name,hw-8),b.header.x+hw/2,b.header.y+12,{align:'center'});
+    if(t.type==='edge-wipe'||t.type==='slide')doc.text(t.direction,b.header.x+hw/2,b.header.y+25,{align:'center'});
+    doc.setFontSize(7);doc.text(short('Duration',b.header.w-hw-6),b.header.x+hw+3,b.header.y+10);
+    doc.text(timecode(t.duration,project.fps),b.header.x+b.header.w-3,b.header.y+25,{align:'right'});
+    doc.rect(b.picture.x,b.picture.y,b.picture.w,b.picture.h);doc.rect(b.caption.x,b.caption.y,b.caption.w,b.caption.h);
+    const f=fit(project.width,project.height,{x:b.picture.x+4,y:b.picture.y+4,w:b.picture.w-8,h:b.picture.h-8});
+    const {x,y,w,h}=f,cx=x+w/2,cy=y+h/2;
+    doc.setDrawColor(0);doc.setFillColor('#000000');doc.setLineWidth(.8);
+    if(t.type==='dissolve'){doc.triangle(x,y,x+w,y,cx,cy,'F');doc.triangle(x,y+h,x+w,y+h,cx,cy,'F');}
+    else if(t.type==='clock-wipe'){const r=Math.min(w,h)*.41;doc.circle(cx,cy,r,'S');doc.triangle(cx,cy,cx,cy-r,cx+r,cy,'F');doc.line(cx,cy,cx,cy-r);doc.line(cx,cy,cx+r,cy);}
+    else {
+     const dx=t.direction==='left'?-1:t.direction==='right'?1:0,dy=t.direction==='up'?-1:t.direction==='down'?1:0;
+     if(t.type==='edge-wipe'){doc.rect(dx<0?cx:x,dy<0?cy:y,dx?w/2:w,dy?h/2:h,'F');}
+     else {doc.rect(x+w*.06,y+h*.18,w*.46,h*.64,'F');doc.setFillColor('#ffffff');doc.rect(x+w*.48,y+h*.18,w*.46,h*.64,'FD');}
+     const len=Math.min(w,h)*.32,ex=cx+dx*len,ey=cy+dy*len,ax=cx-dx*len,ay=cy-dy*len,k=len*.35;
+     for(const color of [255,0]){doc.setDrawColor(color);doc.setLineWidth(color===255?3:1.2);doc.line(ax,ay,ex,ey);doc.line(ex,ey,ex-dx*k+dy*k,ey-dy*k-dx*k);doc.line(ex,ey,ex-dx*k-dy*k,ey-dy*k+dx*k);}
+    }
+    doc.setDrawColor(0);doc.setLineWidth(.5);doc.rect(x,y,w,h);
+    progress((p+(i+1)/pages[p].length)/pages.length);await yieldUI();continue;
+   }
    const half=b.header.w/2;
    [entry.scene.name,entry.panel.name].forEach((name,index)=>{
     const hx=b.header.x+index*half;
@@ -145,7 +174,8 @@ export async function createStoryboardPdf(project:Project,raw:PdfSettings,range:
     const height=12+(section.lines.length+1)*lineHeight;
     doc.rect(b.caption.x,cy,b.caption.w,height);
     doc.setFont('Storyboard','bold');doc.text(section.heading,b.caption.x+6,cy+6+s.fontSize);
-    doc.setFont('Storyboard','normal');doc.text(section.lines,b.caption.x+6,cy+6+s.fontSize+lineHeight,{lineHeightFactor:1.35});
+    doc.setFont('Storyboard','normal');
+    doc.text(section.lines,b.caption.x+6,cy+6+s.fontSize+lineHeight,{lineHeightFactor:1.35});
     cy+=height+4;
    }
 

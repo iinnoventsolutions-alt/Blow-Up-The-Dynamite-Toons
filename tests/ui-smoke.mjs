@@ -45,7 +45,8 @@ try {
   await page.getByRole('tab', { name: 'Panel' }).click();
   await page.getByLabel('Duration in seconds').fill('2');
   await page.getByLabel('Duration in seconds').press('Tab');
-  assert.equal(await page.locator('.timing-summary strong').textContent(), '00:07:00');
+  await page.locator('.timing-summary').getByText('/ 00:07:00', { exact: true }).waitFor({ state: 'visible' });
+  assert.equal(await page.getByRole('slider', { name: 'Timeline playhead', exact: true }).getAttribute('aria-valuemax'), '167');
   await page.getByRole('button', { name: 'Pitch', exact: true }).click();
   await page.getByRole('button', { name: 'Play', exact: true }).click(); await page.waitForTimeout(300);
   assert.equal(await page.getByRole('button', { name: 'Pause', exact: true }).count(), 1);
